@@ -1,8 +1,9 @@
 // Role "files": a lazy file tree for the focused terminal's folder, with project search. A click opens the file in the editor role.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, window, openOverlay } from "herdr";
-import { MOD, openInEditor } from "./open.js";
+import { spaces, panes, focused, exec, watchFolder, theme, window, openOverlay, shared, setShared, writeTextFile } from "herdr";
+import { MOD, EDIT, MOVED, openInEditor } from "./open.js";
+import { folderFor, nameError } from "./paths.js";
 import { menuHeight } from "./menu.js";
 
 // A focused mod pane (the editor) has no folder, so the tree stays on the last terminal's, or the tab's first terminal's.
@@ -69,6 +70,7 @@ export class Files {
     this.query = InputState.new({ placeholder: "Search in files" });
     this.query.on("change", (_e, cx) => this.search(cx));
     this.found = null; this.searchSeq = 0;
+    this.edit = null; this.editSeen = shared(EDIT)?.seq ?? null;
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -105,7 +107,7 @@ export class Files {
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved);
       this.pending = new Set(); this.marks = {}; this.watched = null; this.error = null; this.limited = false;
-      this.loading = false;
+      this.loading = false; this.edit = null;
       if (this.query.value()) this.search(cx);
     }
     if (!cwd || this.loading) return;
@@ -157,12 +159,68 @@ export class Files {
   }
 
 
+  // The menu's New file, New folder and Rename: a name field in the tree, in the folder it will land in.
+  startEdit(ask, cx) {
+    const rename = ask.action === "rename", name = ask.path.slice(ask.path.lastIndexOf("/") + 1), dot = name.lastIndexOf(".");
+    const input = InputState.new({ value: rename ? name : "", placeholder: ask.action === "folder" ? "Folder name" : "File name" });
+    if (rename) input.set_selected_range({ start: 0, end: dot > 0 && !ask.dir ? dot : name.length });
+    input.on("submit", (_e, cx) => this.commitEdit(cx));
+    this.edit = { ...ask, folder: folderFor(ask.path, ask.dir && !rename), input, error: null, busy: false };
+    if (!rename && this.edit.folder && !this.folders.has(this.edit.folder)) this.toggle(this.edit.folder, cx);
+    input.focus();
+    // The closing menu can take the keyboard back after this.
+    cx.timer.after(150, () => { if (this.edit?.input === input) input.focus(); });
+    cx.notify();
+  }
+
+  commitEdit(cx) {
+    const e = this.edit;
+    if (!e || e.busy) return;
+    const name = e.input.value().trim(), error = nameError(name);
+    if (error) { e.error = error; return cx.notify(); }
+    const rel = e.folder ? `${e.folder}/${name}` : name, abs = `${this.root}/${rel}`, from = `${this.root}/${e.path}`;
+    if (e.action === "rename" && abs === from) { this.edit = null; return cx.notify(); }
+    e.busy = true;
+    cx.spawn(async cx => {
+      try {
+        if (e.action === "file") await writeTextFile(abs, "", null).catch(() => { throw new Error(`${name} already exists`); });
+        else {
+          // Refuses an existing target, except the same file under another case on a case-insensitive disk.
+          const r = e.action === "folder" ? await exec("/bin/mkdir", [abs])
+            : await exec("/bin/sh", ["-c", 'if [ -e "$2" ] || [ -L "$2" ]; then [ "$1" -ef "$2" ] || { echo "$3 already exists" >&2; exit 1; }; fi; exec /bin/mv "$1" "$2"', "rename", from, abs, name]);
+          if (r.code) throw new Error(r.stderr.trim() || "Failed");
+        }
+        if (this.edit === e) this.edit = null;
+        if (e.action === "file") openInEditor(abs, null);
+        if (e.action === "rename") {
+          for (const f of [...this.folders]) if (f === e.path || f.startsWith(`${e.path}/`)) { this.folders.delete(f); this.folders.add(rel + f.slice(e.path.length)); }
+          setShared(MOVED, { from, to: abs, seq: Date.now() });
+        }
+        this.refresh(cx);
+      } catch (err) { e.error = err.message ?? String(err); e.busy = false; }
+      finally { cx.notify(); }
+    });
+  }
+
+  editRow(depth, dir, t) {
+    const e = this.edit, pad = 8 + depth * 18;
+    return [h_flex().id("file-edit").h(28).flex_none().pl(pad).pr(8).gap(7).items_center().rounded(7).bg(t.hover)
+      .on_key_down((ev, cx) => { if (ev.keystroke === "escape") { this.edit = null; cx.stop_propagation(); cx.notify(); } })
+      .child(div().w(12).flex_none())
+      .child(svg(`mods/${MOD}/${dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
+      .child(h_flex().flex_1().min_w(0).h(22).px(4).rounded(5).items_center().border_1().border_color(e.error ? t.ansi1 : t.accent).bg(t.background).child(Input.new(e.input).flex_1())),
+      ...(e.error ? [div().pl(pad + 40).pr(8).pb(4).text_size(11).text_color(t.ansi1).child(e.error)] : [])];
+  }
+
   rows(prefix, depth, out, t) {
     if (out.length >= TOTAL || depth > 40) return out;
+    const e = this.edit;
+    if (e && e.action !== "rename" && e.folder === prefix) out.push(...this.editRow(depth, e.action === "folder", t));
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[`${this.root}/${path}`];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
+      if (e?.action === "rename" && e.path === path) out.push(...this.editRow(depth, entry.dir, t));
+      else out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : openInEditor(`${this.root}/${path}`, this.on))
         .when(!this.on, el => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: MOD, kind: "popup", width: 220, height: menuHeight(entry.dir), props: { role: "menu", path: `${this.root}/${path}`, root: this.root, dir: entry.dir } }); }))
         .child(entry.dir ? svg(`mods/${MOD}/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
@@ -208,6 +266,12 @@ export class Files {
 
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
+    const ask = shared(EDIT);
+    if (ask && ask.seq !== this.editSeen) {
+      this.editSeen = ask.seq;
+      // startEdit notifies, which render may not.
+      if (ask.root === this.root && !this.on) cx.spawn(async cx => this.startEdit(ask, cx));
+    }
     const t = theme();
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)

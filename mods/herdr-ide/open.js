@@ -6,6 +6,10 @@ export const MOD = "herdr-ide";
 export const OPEN = `${MOD}.open`;
 // The previews each tab's editor pane shows, { [tab]: { [file]: cache entry } }; localStorage would not do, since it is scoped by props.
 export const PREVIEWS = `${MOD}.previews`;
+// The menu asks the tree for an inline name, { action: "file" | "folder" | "rename", path, root, dir, seq }.
+export const EDIT = `${MOD}.edit`;
+// A path renamed or trashed, { from, to (null when trashed), seq }, so editor panes retarget or close its tabs.
+export const MOVED = `${MOD}.moved`;
 
 // `line` is 1-based; `find` is selected on that line when given.
 export function openInEditor(file, on = null, line = null, find = null) {

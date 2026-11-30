@@ -13,7 +13,7 @@ bun test                                                                 # fast 
 
 ## Conventions
 
-One mod in three roles (`files`, `editor`, `menu`), because Herdr refuses imports across mod folders. `files.js` is a clone of Herdr's shipped `files`; keep edits to it small so it can be re-cloned. Plain gpui-kit JavaScript, 4-space indent except `files.js`, which keeps Herdr's 2.
+One mod in four roles (`files`, `editor`, `menu`, `trash`), because Herdr refuses imports across mod folders. `files.js` is a clone of Herdr's shipped `files`; keep edits to it small so it can be re-cloned. Plain gpui-kit JavaScript, 4-space indent except `files.js`, which keeps Herdr's 2.
 
 ## Tracker
 

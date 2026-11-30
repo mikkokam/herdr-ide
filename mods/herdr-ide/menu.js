@@ -1,15 +1,18 @@
 // The right-click menu on a tree row (role "menu"), styled after Herdr's `menu`. Props { path, root, dir, overlay }.
-// Groups run open, reveal, copy, as in Zed and VS Code. ↑/↓ move, Enter runs, Esc closes.
+// Groups run new, open, reveal, copy, change, as in Zed and VS Code. ↑/↓ move, Enter runs, Esc closes.
+// Role "trash" is the dialog Delete opens: Enter or the button moves the path to the macOS Trash, Esc cancels.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, props, closeOverlay, theme } from "herdr";
-import { openInEditor } from "./open.js";
+import { exec, props, setShared, closeOverlay, openOverlay, theme } from "herdr";
+import { MOD, EDIT, MOVED, openInEditor } from "./open.js";
 
 const ROW = 31, RULE = 9, PAD = 10;
 
 function groups({ path, root, dir } = {}) {
     const relative = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+    const edit = action => () => setShared(EDIT, { action, path: relative, root, dir, seq: Date.now() });
     return [
+        [["New file", edit("file")], ["New folder", edit("folder")]],
         dir ? [["Open in Zed", () => exec("open", ["-a", "Zed", path])]]
             : [["Open", () => openInEditor(path)],
                ["Open in Zed", () => exec("open", ["-a", "Zed", path])],
@@ -17,6 +20,8 @@ function groups({ path, root, dir } = {}) {
         [["Reveal in Finder", () => exec("open", ["-R", path])]],
         [["Copy path", cx => cx.write_to_clipboard(path)],
          ["Copy relative path", cx => cx.write_to_clipboard(relative)]],
+        [["Rename", edit("rename")],
+         ["Delete", () => openOverlay({ mod: MOD, kind: "dialog", width: 380, height: 170, props: { role: "trash", path, root } })]],
     ];
 }
 
@@ -59,5 +64,50 @@ export class FilesMenu {
                         .on_click((_e, cx) => this.choose(at, cx)).child(div().flex_1().child(label));
                 }),
             ]));
+    }
+}
+
+export class TrashDialog {
+    init(_props, cx) {
+        this.error = null;
+        this.busy = false;
+        this.handle = cx.focus_handle();
+        this.handle.focus();
+    }
+
+    yes(cx) {
+        if (this.busy) return;
+        const { path, overlay } = props();
+        this.busy = true;
+        cx.spawn(async cx => {
+            const r = await exec("/usr/bin/trash", [path]).catch(e => ({ code: 1, stderr: String(e) }));
+            this.busy = false;
+            // trash logs through NSLog; the quoted text after the error code is the readable part.
+            if (r.code) { this.error = `Cannot move to Trash: ${/Code=-?\d+ "([^"]+)"/.exec(r.stderr)?.[1] ?? r.stderr.trim()}`; return cx.notify(); }
+            setShared(MOVED, { from: path, to: null, seq: Date.now() });
+            closeOverlay(overlay);
+        });
+    }
+
+    render() {
+        const t = theme(), p = props() ?? {};
+        const name = p.path?.slice(p.path.lastIndexOf("/") + 1) ?? "";
+        const relative = p.root && p.path?.startsWith(`${p.root}/`) ? p.path.slice(p.root.length + 1) : p.path;
+        const button = (id, label, primary, onClick) => h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
+            .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+            .cursor_pointer().hover(s => s.opacity(0.88)).on_click(onClick).child(label);
+        return v_flex().id("files-trash").track_focus(this.handle).size_full().min_h(0).p(18).gap(12).bg(t.popover).text_size(13)
+            .on_key_down((e, cx) => {
+                if (e.key === "enter") this.yes(cx);
+                else if (e.key === "escape") closeOverlay(p.overlay);
+                else return;
+                cx.stop_propagation();
+            })
+            .child(h_flex().items_center().child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(`Move ${name} to the Trash?`))
+                .child(div().text_size(11).text_color(t.dim).child("Esc")))
+            .child(div().flex_1().min_h(0).text_color(this.error ? t.ansi1 : t.muted).child(this.error ?? `${relative}. You can put it back from the Trash.`))
+            .child(h_flex().justify_end().gap(8).text_size(12)
+                .child(button("trash-no", "Cancel", false, () => closeOverlay(p.overlay)))
+                .child(button("trash-yes", this.busy ? "Moving…" : "Move to Trash", true, (_e, cx) => this.yes(cx))));
     }
 }
