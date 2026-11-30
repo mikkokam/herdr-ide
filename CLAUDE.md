@@ -8,12 +8,12 @@ A Herdr desktop mod: file tree with project search, and a tabbed editor pane. `R
 rsync -a --delete mods/herdr-ide/ ~/.config/herdr-app/mods/herdr-ide/   # install this checkout; Herdr reloads on change
 herdr-app check ~/.config/herdr-app/mods/herdr-ide                      # after any change
 herdr-app status                                                         # load errors from the running window
-bun test                                                                 # fast tier: the cache pruning in cache.js
+bun test                                                                 # fast tier: cache.js, paths.js, and the tree's New/Rename flow run against test/fake-herdr.js
 ```
 
 ## Conventions
 
-One mod in three roles (`files`, `editor`, `menu`), because Herdr refuses imports across mod folders. `files.js` is a clone of Herdr's shipped `files`; keep edits to it small so it can be re-cloned. Plain gpui-kit JavaScript, 4-space indent except `files.js`, which keeps Herdr's 2.
+One mod in four roles (`files`, `editor`, `menu`, `trash`), because Herdr refuses imports across mod folders. `files.js` is a clone of Herdr's shipped `files`; keep edits to it small so it can be re-cloned. Plain gpui-kit JavaScript, 4-space indent except `files.js`, which keeps Herdr's 2.
 
 ## Tracker
 
