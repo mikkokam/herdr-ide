@@ -2,8 +2,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, exec, watchFolder, theme, window, openOverlay, shared, setShared, writeTextFile } from "herdr";
-import { MOD, EDIT, MOVED, openInEditor } from "./open.js";
-import { folderFor, nameError } from "./paths.js";
+import { MOD, EDIT, announceMove, movesSince, openInEditor } from "./open.js";
+import { basename, folderFor, follow, nameError, relativeTo } from "./paths.js";
 import { menuHeight } from "./menu.js";
 
 // A focused mod pane (the editor) has no folder, so the tree stays on the last terminal's, or the tab's first terminal's.
@@ -70,7 +70,7 @@ export class Files {
     this.query = InputState.new({ placeholder: "Search in files" });
     this.query.on("change", (_e, cx) => this.search(cx));
     this.found = null; this.searchSeq = 0;
-    this.edit = null; this.editSeen = shared(EDIT)?.seq ?? null;
+    this.edit = null; this.editSeen = shared(EDIT)?.seq ?? null; this.movedSeen = movesSince(null).last;
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -161,7 +161,7 @@ export class Files {
 
   // The menu's New file, New folder and Rename: a name field in the tree, in the folder it will land in.
   startEdit(ask, cx) {
-    const rename = ask.action === "rename", name = ask.path.slice(ask.path.lastIndexOf("/") + 1), dot = name.lastIndexOf(".");
+    const rename = ask.action === "rename", name = basename(ask.path), dot = name.lastIndexOf(".");
     const input = InputState.new({ value: rename ? name : "", placeholder: ask.action === "folder" ? "Folder name" : "File name" });
     if (rename) input.set_selected_range({ start: 0, end: dot > 0 && !ask.dir ? dot : name.length });
     input.on("submit", (_e, cx) => this.commitEdit(cx));
@@ -183,23 +183,36 @@ export class Files {
     e.busy = true;
     cx.spawn(async cx => {
       try {
-        if (e.action === "file") await writeTextFile(abs, "", null).catch(() => { throw new Error(`${name} already exists`); });
+        if (e.action === "file") await writeTextFile(abs, "", null).catch(async err => {
+          throw (await exec("/bin/test", ["-e", abs])).code ? err : new Error(`${name} already exists`);
+        });
         else {
-          // Refuses an existing target, except the same file under another case on a case-insensitive disk.
+          // Refuses an existing target, except the same file under another case on a case-insensitive disk ($4 = 1);
+          // a symlink never counts as the same file, or mv would replace its target with it.
           const r = e.action === "folder" ? await exec("/bin/mkdir", [abs])
-            : await exec("/bin/sh", ["-c", 'if [ -e "$2" ] || [ -L "$2" ]; then [ "$1" -ef "$2" ] || { echo "$3 already exists" >&2; exit 1; }; fi; exec /bin/mv "$1" "$2"', "rename", from, abs, name]);
+            : await exec("/bin/sh", ["-c", 'if [ -e "$2" ] || [ -L "$2" ]; then [ "$4" = 1 ] && [ ! -L "$1" ] && [ ! -L "$2" ] && [ "$1" -ef "$2" ] || { echo "$3 already exists" >&2; exit 1; }; fi; exec /bin/mv "$1" "$2"', "rename", from, abs, name, from.toLowerCase() === abs.toLowerCase() ? "1" : "0"]);
           if (r.code) throw new Error(r.stderr.trim() || "Failed");
         }
         if (this.edit === e) this.edit = null;
         if (e.action === "file") openInEditor(abs, null);
-        if (e.action === "rename") {
-          for (const f of [...this.folders]) if (f === e.path || f.startsWith(`${e.path}/`)) { this.folders.delete(f); this.folders.add(rel + f.slice(e.path.length)); }
-          setShared(MOVED, { from, to: abs, seq: Date.now() });
-        }
+        if (e.action === "rename") announceMove(from, abs);
         this.refresh(cx);
       } catch (err) { e.error = err.message ?? String(err); e.busy = false; }
       finally { cx.notify(); }
     });
+  }
+
+  // Open folders under a renamed path stay open under the new one; under a trashed one they are forgotten,
+  // since refresh lists every open folder and a missing one fails it.
+  followMove({ from, to }) {
+    if (!this.root || !from.startsWith(`${this.root}/`)) return;
+    const relFrom = relativeTo(this.root, from), relTo = to === null ? null : relativeTo(this.root, to);
+    for (const f of [...this.folders]) {
+      const next = follow(f, relFrom, relTo);
+      if (next === f) continue;
+      this.folders.delete(f); this.entries.delete(f);
+      if (next !== null) this.folders.add(next);
+    }
   }
 
   editRow(depth, dir, t) {
@@ -272,6 +285,9 @@ export class Files {
       // startEdit notifies, which render may not.
       if (ask.root === this.root && !this.on) cx.spawn(async cx => this.startEdit(ask, cx));
     }
+    const { moves, last } = movesSince(this.movedSeen);
+    this.movedSeen = last;
+    for (const m of moves) this.followMove(m);
     const t = theme();
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)

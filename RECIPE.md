@@ -13,7 +13,7 @@ A file tree with project search in Herdr's right panel, and a tabbed editor pane
 - **The find bar**, under the path bar after Cmd-F: the query, "n of m" or "No results", ↑, ↓ and ×.
 - **The right-click menu** on a tree row, in five groups: New file, New folder; Open, Open in Zed, Open with default app (files only; folders get Open in Zed); Reveal in Finder; Copy path, Copy relative path; Rename, Delete.
 - **The name field**, a tree row with an accent-bordered input, for New file and New folder at the top of the folder the item goes in, for Rename in place of the row; a red line under it says why a name was refused.
-- **The Delete dialog**: "Move <name> to the Trash?", the relative path, Cancel and Move to Trash.
+- **The Delete dialog**: "Move <name> to the Trash?", the relative path and "You can put it back from the Trash.", Cancel and Move to Trash; an error from `trash` replaces the text.
 
 ## How it behaves
 
@@ -22,7 +22,7 @@ A file tree with project search in Herdr's right panel, and a tabbed editor pane
 - Cmd-F opens the find bar, seeded with the selection when it is on one line. Typing selects the first match at or after the cursor; Enter or Cmd-G goes to the next, Shift-Enter or Cmd-Shift-G to the previous, wrapping; Esc closes the bar and returns to the editor.
 - Cmd-S saves. A file changed on disk reloads when the buffer is clean; when it is dirty, Save reports the conflict and Reload discards the edits. Closing an unsaved tab asks for a second close. Middle-click closes a tab, and so does Cmd-W while the editor pane has the keyboard, instead of closing the Herdr tab.
 - New file and New folder made from a folder row go inside it, from a file row beside it; the folder opens if it was closed. Enter creates, Esc cancels. A new file opens in the editor. A name with `/`, `.`, `..` or only spaces, or one already taken, is refused.
-- Rename selects the name up to its extension. A taken name is refused, except the same name in another case. Open editor tabs for the renamed path, or for files under a renamed folder, take the new path.
+- Rename selects a file's name up to its extension, a folder's whole name. A taken name is refused, except the same name in another case. Open editor tabs for the renamed path, or for files under a renamed folder, take the new path.
 - Delete runs `/usr/bin/trash` after the dialog's confirmation, so the item can be put back from the Trash; open editor tabs for it, or for files under it, close and their unsaved edits are dropped.
 - Files on another machine open read-only, since `writeTextFile` writes only on this computer.
 - A file is not text when its extension is png, jpg, gif, webp, pdf or a known binary format, or when it holds a NUL byte or fails to decode as UTF-8. Open in default app runs `open <path>`.

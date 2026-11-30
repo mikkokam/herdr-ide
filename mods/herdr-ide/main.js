@@ -1,5 +1,4 @@
-// herdr-ide: one mod in four roles. The layout shows role "files", the tree's clicks split off role "editor",
-// its right-click opens role "menu" as a popup, and the menu's Delete opens role "trash" as a dialog.
+// herdr-ide: one view per props.role, since Herdr refuses imports across mod folders.
 import { View } from "gpui-kit";
 import { props } from "herdr";
 import { Files } from "./files.js";

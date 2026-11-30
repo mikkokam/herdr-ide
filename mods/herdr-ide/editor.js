@@ -3,8 +3,8 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView } from "gpui-base";
 import { props, panes, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking } from "herdr";
-import { MOD, OPEN, PREVIEWS, MOVED } from "./open.js";
-import { follow } from "./paths.js";
+import { MOD, OPEN, PREVIEWS, movesSince } from "./open.js";
+import { basename, follow } from "./paths.js";
 import { entryName, toRemove, inUse, entriesFrom, CACHE_LIMIT_KB } from "./cache.js";
 
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html", md: "markdown", mdx: "markdown" };
@@ -34,9 +34,9 @@ function run([file, out, width, max]) {
     return JSON.stringify({ pageCount: Number(doc.pageCount), ratios });
 }`;
 
+const extOf = file => basename(file).includes(".") ? basename(file).split(".").pop().toLowerCase() : "";
 const kindOf = ext => ext === "svg" ? "text" : IMAGE.has(ext) ? "image" : ext === "pdf" ? "pdf" : BINARY.has(ext) ? "binary" : "text";
 
-const basename = file => file.slice(file.lastIndexOf("/") + 1);
 const dirOf = file => file.slice(0, file.lastIndexOf("/")) || "/";
 
 // image() reads only paths inside the app folder, so previews go through a cache there.
@@ -110,7 +110,9 @@ export class EditorPane {
         this.active = null;
         this.finder = null;
         this.seen = shared(OPEN)?.seq ?? null;
-        this.moved = shared(MOVED)?.seq ?? null;
+        this.movedSeen = movesSince(null).last;
+        // Lets Cmd-W reach the pane while a preview, which takes no keyboard, is shown.
+        this.handle = cx.focus_handle();
         const saved = this.saved();
         const shown = shared(PREVIEWS)?.[this.tab] ?? {};
         for (const f of saved?.files ?? []) this.open(f.file, f.on ?? null, cx, { select: false, entry: f.on ? null : shown[f.file] ?? null });
@@ -146,8 +148,7 @@ export class EditorPane {
     open(file, on, cx, { select = true, line = null, find = null, entry = null } = {}) {
         let b = this.buffers.find(x => x.file === file && x.on === on);
         if (!b) {
-            const name = basename(file);
-            const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+            const ext = extOf(file);
             b = { file, on, ext, kind: kindOf(ext), pages: null, pageCount: 0, entry, previewSeq: 0, code: null, base: null, error: null, conflict: false, preview: ext === "svg" && !on, closing: false, goto: null };
             this.buffers.push(b);
             this.load(b, cx);
@@ -178,7 +179,8 @@ export class EditorPane {
 
     select(b) {
         this.active = b;
-        if (b && !b.preview) b.code?.focus();
+        if (b && !b.preview && b.code) b.code.focus();
+        else if (b) this.handle.focus();
         if (this.finder) this.find(0);
     }
 
@@ -283,19 +285,24 @@ export class EditorPane {
                 .when(Boolean(note), el => el.child(div().text_size(12).text_color(t.dim).child(note))));
     }
 
-    // Local tabs under a renamed path take the new path; under a trashed one they close, unsaved edits and all.
-    // Runs from render, so it must not notify.
-    follow({ from, to }, cx) {
+    // Local tabs under a renamed path take the new path and load again from it, unless they hold unsaved edits;
+    // under a trashed one they close, unsaved edits and all. Runs from render, so it must not notify.
+    retarget({ from, to }, cx) {
         for (const b of [...this.buffers]) {
             if (b.on) continue;
             const file = follow(b.file, from, to);
             if (file === null) { this.remove(b); continue; }
             if (file === b.file) continue;
-            const name = basename(file), moved = dirOf(file) !== dirOf(b.file);
+            const watched = b.kind === "text" ? dirOf(b.file) : null;
             b.file = file;
-            b.ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
-            if (b.kind !== "text") { b.kind = kindOf(b.ext); b.pages = null; this.loadPreview(b, cx); }
-            else if (moved && !checking()) this.watch(b, cx);
+            if (b.preview && !MARKDOWN.has(extOf(file)) && extOf(file) !== "svg") b.preview = false;
+            if (!this.dirty(b)) {
+                b.code?.release();
+                b.ext = extOf(file);
+                Object.assign(b, { kind: kindOf(b.ext), code: null, base: null, pages: null, pageCount: 0, entry: null, error: null, conflict: false, preview: b.ext === "svg" });
+                this.load(b, cx);
+            }
+            if (b.kind === "text" && watched !== dirOf(file) && !checking()) this.watch(b, cx);
         }
         this.persist();
     }
@@ -422,13 +429,13 @@ export class EditorPane {
             this.seen = request.seq;
             if (request.tab === this.tab) this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find });
         }
-        const moved = shared(MOVED);
-        if (moved && moved.seq !== this.moved) {
-            this.moved = moved.seq;
-            this.follow(moved, cx);
+        const { moves, last } = movesSince(this.movedSeen);
+        if (moves.length) {
+            this.movedSeen = last;
+            for (const m of moves) this.retarget(m, cx);
         }
         const t = theme(), b = this.active;
-        const root = v_flex().id("editor").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
+        const root = v_flex().id("editor").track_focus(this.handle).size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
         if (!b) return root.child(div().p(16).text_color(t.dim).child("Click a file in the Files panel to open it here."));
         const where = b.file.replace(home(), "~");
         const md = MARKDOWN.has(b.ext), svg = b.ext === "svg";

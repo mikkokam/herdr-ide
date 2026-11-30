@@ -1,15 +1,15 @@
 // The right-click menu on a tree row (role "menu"), styled after Herdr's `menu`. Props { path, root, dir, overlay }.
 // Groups run new, open, reveal, copy, change, as in Zed and VS Code. ↑/↓ move, Enter runs, Esc closes.
-// Role "trash" is the dialog Delete opens: Enter or the button moves the path to the macOS Trash, Esc cancels.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, props, setShared, closeOverlay, openOverlay, theme } from "herdr";
-import { MOD, EDIT, MOVED, openInEditor } from "./open.js";
+import { MOD, EDIT, announceMove, openInEditor } from "./open.js";
+import { basename, relativeTo } from "./paths.js";
 
 const ROW = 31, RULE = 9, PAD = 10;
 
 function groups({ path, root, dir } = {}) {
-    const relative = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+    const relative = relativeTo(root, path);
     const edit = action => () => setShared(EDIT, { action, path: relative, root, dir, seq: Date.now() });
     return [
         [["New file", edit("file")], ["New folder", edit("folder")]],
@@ -67,6 +67,7 @@ export class FilesMenu {
     }
 }
 
+// Role "trash", the dialog Delete opens. Props { path, root, overlay }.
 export class TrashDialog {
     init(_props, cx) {
         this.error = null;
@@ -84,15 +85,14 @@ export class TrashDialog {
             this.busy = false;
             // trash logs through NSLog; the quoted text after the error code is the readable part.
             if (r.code) { this.error = `Cannot move to Trash: ${/Code=-?\d+ "([^"]+)"/.exec(r.stderr)?.[1] ?? r.stderr.trim()}`; return cx.notify(); }
-            setShared(MOVED, { from: path, to: null, seq: Date.now() });
+            announceMove(path, null);
             closeOverlay(overlay);
         });
     }
 
     render() {
         const t = theme(), p = props() ?? {};
-        const name = p.path?.slice(p.path.lastIndexOf("/") + 1) ?? "";
-        const relative = p.root && p.path?.startsWith(`${p.root}/`) ? p.path.slice(p.root.length + 1) : p.path;
+        const name = basename(p.path ?? ""), relative = relativeTo(p.root, p.path ?? "");
         const button = (id, label, primary, onClick) => h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1()
             .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
             .cursor_pointer().hover(s => s.opacity(0.88)).on_click(onClick).child(label);
