@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { folderFor, nameError, follow } from "../mods/herdr-ide/paths.js";
+import { folderFor, nameError, follow, relativeTo } from "../mods/herdr-ide/paths.js";
 
 test("a new item on a folder row goes inside the folder", () => {
     expect(folderFor("src/lib", true)).toBe("src/lib");
@@ -11,6 +11,12 @@ test("a new item on a file row goes in the file's folder", () => {
 
 test("a new item on a top-level file row goes in the root", () => {
     expect(folderFor("a.js", false)).toBe("");
+});
+
+test("the root itself is the empty relative path", () => {
+    expect(relativeTo("/r", "/r")).toBe("");
+    expect(relativeTo("/r", "/r/a/b")).toBe("a/b");
+    expect(relativeTo("/r", "/rx/a")).toBe("/rx/a");
 });
 
 test("a name must be one path segment", () => {

@@ -71,6 +71,9 @@ export class Files {
     this.query.on("change", (_e, cx) => this.search(cx));
     this.found = null; this.searchSeq = 0;
     this.edit = null; this.editSeen = shared(EDIT)?.seq ?? null; this.movedSeen = movesSince(null).last;
+    // One field for every New and Rename: InputState.new is refused during render, where requests arrive.
+    this.name = InputState.new({ placeholder: "Name" });
+    this.name.on("submit", (_e, cx) => this.commitEdit(cx));
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -143,40 +146,43 @@ export class Files {
         this.folders.delete(folder);
         this.entries.delete(folder);
       }
-    } else {
-      this.folders.add(path);
-      if (!this.entries.has(path) && !this.pending.has(path)) {
-        const context = this.context;
-        this.pending.add(path);
-        cx.spawn(async cx => {
-          try { await this.loadFolder(path, context); }
-          catch (e) { if (this.current(context)) this.error = String(e); }
-          finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
-        });
-      }
-    }
+    } else this.expand(path, cx);
     cx.notify();
   }
 
+  // Does not notify, so render may call it.
+  expand(path, cx) {
+    this.folders.add(path);
+    if (this.entries.has(path) || this.pending.has(path)) return;
+    const context = this.context;
+    this.pending.add(path);
+    cx.spawn(async cx => {
+      try { await this.loadFolder(path, context); }
+      catch (e) { if (this.current(context)) this.error = String(e); }
+      finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
+    });
+  }
 
-  // The menu's New file, New folder and Rename: a name field in the tree, in the folder it will land in.
+
+  // The menu's New file, New folder and Rename: the name field in the tree, in the folder the item will land in.
+  // Runs from render, so the selection waits for a timer, which also takes the keyboard back from the closing menu.
   startEdit(ask, cx) {
     const rename = ask.action === "rename", name = basename(ask.path), dot = name.lastIndexOf(".");
-    const input = InputState.new({ value: rename ? name : "", placeholder: ask.action === "folder" ? "Folder name" : "File name" });
-    if (rename) input.set_selected_range({ start: 0, end: dot > 0 && !ask.dir ? dot : name.length });
-    input.on("submit", (_e, cx) => this.commitEdit(cx));
-    this.edit = { ...ask, folder: folderFor(ask.path, ask.dir && !rename), input, error: null, busy: false };
-    if (!rename && this.edit.folder && !this.folders.has(this.edit.folder)) this.toggle(this.edit.folder, cx);
-    input.focus();
-    // The closing menu can take the keyboard back after this.
-    cx.timer.after(150, () => { if (this.edit?.input === input) input.focus(); });
-    cx.notify();
+    const edit = this.edit = { ...ask, folder: folderFor(ask.path, ask.dir && !rename), error: null, busy: false };
+    this.name.set_value(rename ? name : "");
+    if (!rename && edit.folder && !this.folders.has(edit.folder)) this.expand(edit.folder, cx);
+    this.name.focus();
+    cx.timer.after(150, () => {
+      if (this.edit !== edit) return;
+      if (rename) this.name.set_selected_range({ start: 0, end: dot > 0 && !ask.dir ? dot : name.length });
+      this.name.focus();
+    });
   }
 
   commitEdit(cx) {
     const e = this.edit;
     if (!e || e.busy) return;
-    const name = e.input.value().trim(), error = nameError(name);
+    const name = this.name.value().trim(), error = nameError(name);
     if (error) { e.error = error; return cx.notify(); }
     const rel = e.folder ? `${e.folder}/${name}` : name, abs = `${this.root}/${rel}`, from = `${this.root}/${e.path}`;
     if (e.action === "rename" && abs === from) { this.edit = null; return cx.notify(); }
@@ -221,7 +227,7 @@ export class Files {
       .on_key_down((ev, cx) => { if (ev.keystroke === "escape") { this.edit = null; cx.stop_propagation(); cx.notify(); } })
       .child(div().w(12).flex_none())
       .child(svg(`mods/${MOD}/${dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
-      .child(h_flex().flex_1().min_w(0).h(22).px(4).rounded(5).items_center().border_1().border_color(e.error ? t.ansi1 : t.accent).bg(t.background).child(Input.new(e.input).flex_1())),
+      .child(h_flex().flex_1().min_w(0).h(22).px(4).rounded(5).items_center().border_1().border_color(e.error ? t.ansi1 : t.accent).bg(t.background).child(Input.new(this.name).flex_1())),
       ...(e.error ? [div().pl(pad + 40).pr(8).pb(4).text_size(11).text_color(t.ansi1).child(e.error)] : [])];
   }
 
@@ -282,8 +288,7 @@ export class Files {
     const ask = shared(EDIT);
     if (ask && ask.seq !== this.editSeen) {
       this.editSeen = ask.seq;
-      // startEdit notifies, which render may not.
-      if (ask.root === this.root && !this.on) cx.spawn(async cx => this.startEdit(ask, cx));
+      if (ask.root === this.root && !this.on) this.startEdit(ask, cx);
     }
     const { moves, last } = movesSince(this.movedSeen);
     this.movedSeen = last;
@@ -298,6 +303,7 @@ export class Files {
         .child(h_flex().flex_1().h(28).px(8).rounded(7).items_center().border_1().border_color(t.border).bg(t.input ?? t.surface).child(Input.new(this.query).flex_1())))
       .when(Boolean(this.found), el => el.child(v_flex().id("files-hits").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.hits(t))))
       .when(!this.found, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
+        .when(!this.on && Boolean(this.root), el => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: MOD, kind: "popup", width: 220, height: menuHeight(true, true), props: { role: "menu", path: this.root, root: this.root, dir: true, blank: true } }); }))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))));
   }

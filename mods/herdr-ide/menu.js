@@ -1,4 +1,5 @@
-// The right-click menu on a tree row (role "menu"), styled after Herdr's `menu`. Props { path, root, dir, overlay }.
+// The right-click menu on a tree row (role "menu"), styled after Herdr's `menu`. Props { path, root, dir, blank, overlay };
+// `blank` is a click on the tree's empty space, which offers only New file and New folder in the root.
 // Groups run new, open, reveal, copy, change, as in Zed and VS Code. ↑/↓ move, Enter runs, Esc closes.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -8,11 +9,13 @@ import { basename, relativeTo } from "./paths.js";
 
 const ROW = 31, RULE = 9, PAD = 10;
 
-function groups({ path, root, dir } = {}) {
+function groups({ path, root, dir, blank } = {}) {
     const relative = relativeTo(root, path);
     const edit = action => () => setShared(EDIT, { action, path: relative, root, dir, seq: Date.now() });
+    const make = [["New file", edit("file")], ["New folder", edit("folder")]];
+    if (blank) return [make];
     return [
-        [["New file", edit("file")], ["New folder", edit("folder")]],
+        make,
         dir ? [["Open in Zed", () => exec("open", ["-a", "Zed", path])]]
             : [["Open", () => openInEditor(path)],
                ["Open in Zed", () => exec("open", ["-a", "Zed", path])],
@@ -25,8 +28,8 @@ function groups({ path, root, dir } = {}) {
     ];
 }
 
-export function menuHeight(dir) {
-    const g = groups({ path: "", dir });
+export function menuHeight(dir, blank = false) {
+    const g = groups({ path: "", dir, blank });
     return PAD + ROW * g.flat().length + RULE * (g.length - 1);
 }
 
