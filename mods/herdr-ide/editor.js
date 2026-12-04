@@ -323,7 +323,7 @@ export class EditorPane {
         for (const b of [...this.buffers]) {
             if (b.on) continue;
             const file = follow(b.file, from, to);
-            if (file === null) { trashed.push(b); continue; }
+            if (file === null) { b.trashed = true; trashed.push(b); continue; }
             if (file === b.file) continue;
             const watched = b.kind === "text" ? dirOf(b.file) : null;
             b.file = file;
@@ -369,7 +369,8 @@ export class EditorPane {
     async write(b) {
         if (!b.code || b.on) return false;
         const text = b.code.value();
-        try { await writeTextFile(b.file, text, b.base); b.base = text; b.conflict = false; b.error = null; return true; }
+        // A trashed file is gone, so its save creates it again.
+        try { await writeTextFile(b.file, text, b.trashed ? null : b.base); b.base = text; b.trashed = false; b.conflict = false; b.error = null; return true; }
         catch { b.conflict = true; b.error = "Changed on disk since it was opened. Reload discards your edits."; return false; }
     }
 

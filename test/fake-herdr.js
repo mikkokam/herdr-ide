@@ -115,7 +115,8 @@ mock.module("herdr", () => ({
         return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
     },
     writeTextFile: async (path, body, expected) => {
-        if (expected === null && existsSync(path)) throw new Error("stale snapshot");
+        const now = existsSync(path) ? readFileSync(path, "utf8") : null;
+        if (now !== expected) throw new Error("stale snapshot");
         writeFileSync(path, body);
         return null;
     },
