@@ -3,9 +3,9 @@ import { View } from "gpui-kit";
 import { props } from "herdr";
 import { Files } from "./files.js";
 import { EditorPane } from "./editor.js";
-import { FilesMenu, TrashDialog } from "./menu.js";
+import { Menu, TrashDialog } from "./menu.js";
 
-const ROLES = { files: Files, editor: EditorPane, menu: FilesMenu, trash: TrashDialog };
+const ROLES = { files: Files, editor: EditorPane, menu: Menu, tabs: Menu, trash: TrashDialog };
 
 export default class Ide extends View {
     init(p, cx) {

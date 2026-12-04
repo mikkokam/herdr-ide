@@ -3,7 +3,7 @@
 // (notify, InputState.new, set_selected_range) throw here too, and a task runs its first synchronous part at
 // once, inside the call that spawned it, as Herdr's does.
 import { mock } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 function el(kind) {
     const node = { kind, _id: null, _children: [], _on: {} };
@@ -26,8 +26,13 @@ function el(kind) {
 export const app = {
     shared: {}, overlays: [], runs: [], props: null,
     spaces: [], panes: [], focused: null,
-    tasks: [], errors: [], rendering: false,
+    tasks: [], errors: [], rendering: false, commands: [], keyboard: null,
 };
+
+// Delivers a key command to the first copy waiting in nextCommand(), as a mod:<name> binding in keys.json does.
+export function command(c) {
+    app.commands.shift()?.(c);
+}
 
 const outsideRender = name => { if (app.rendering) throw new TypeError(`${name} cannot run during render`); };
 
@@ -52,7 +57,7 @@ export function text(node) {
 export function makeCx() {
     const cx = {
         notify: () => outsideRender("notify"), stop_propagation() {}, write_to_clipboard() {},
-        focus_handle: () => ({ focus() {} }),
+        focus_handle: () => { const h = { focus: () => { app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
         spawn: fn => { Promise.resolve(fn(cx)).catch(e => app.errors.push(e)); },
         timer: { after: (_ms, fn) => app.tasks.push(fn), every() {} },
     };
@@ -75,8 +80,17 @@ function input(opts = {}) {
     const state = {
         _value: opts.value ?? "", focused: false,
         value: () => state._value, set_value: v => { state._value = v; },
-        set_selected_range: () => outsideRender("set_selected_range"), focus: () => { state.focused = true; },
+        set_selected_range: () => outsideRender("set_selected_range"), focus: () => { state.focused = true; app.keyboard = state; },
         on: (event, fn) => { on[event] = fn; }, fire: (event, cx) => on[event]?.({}, cx),
+    };
+    return state;
+}
+
+function editorState(opts = {}) {
+    const state = {
+        _value: opts.value ?? "", focused: false, _range: { start: 0, end: 0 },
+        value: () => state._value, set_value: v => { state._value = v; }, focus: () => { state.focused = true; app.keyboard = state; },
+        selected_range: () => state._range, set_selected_range: r => { state._range = r; }, release() {},
     };
     return state;
 }
@@ -85,7 +99,7 @@ mock.module("gpui-kit", () => ({ div: () => el("div"), svg: () => el("svg"), ima
 mock.module("gpui-base", () => ({
     v_flex: () => el("v"), h_flex: () => el("h"),
     InputState: { new: input }, Input: { new: state => Object.assign(el("input"), { state }) },
-    Editor: { new: () => el("editor") }, EditorState: { new: () => ({}) }, TextView: {},
+    Editor: { new: () => el("editor") }, EditorState: { new: editorState }, TextView: {},
 }));
 mock.module("herdr", () => ({
     spaces: () => app.spaces, panes: () => app.panes, focused: () => app.focused,
@@ -93,13 +107,16 @@ mock.module("herdr", () => ({
     shared: key => app.shared[key] ?? null, setShared: (key, value) => { app.shared[key] = value; return null; },
     openOverlay: spec => { app.overlays.push(spec); return `o${app.overlays.length}`; }, closeOverlay: () => null,
     run: (name, args) => { app.runs.push([name, args]); }, props: () => app.props,
+    nextCommand: () => new Promise(resolve => app.commands.push(resolve)), checking: () => false,
+    readTextFile: async path => readFileSync(path, "utf8"), home: () => "/nowhere", appHome: () => "/nowhere", settings: () => ({}),
     watchFolder: () => new Promise(() => {}),
     exec: async (cmd, args = [], opts = {}) => {
         const r = Bun.spawnSync([cmd, ...args], { cwd: opts.cwd });
         return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
     },
     writeTextFile: async (path, body, expected) => {
-        if (expected === null && existsSync(path)) throw new Error("stale snapshot");
+        const now = existsSync(path) ? readFileSync(path, "utf8") : null;
+        if (now !== expected) throw new Error("stale snapshot");
         writeFileSync(path, body);
         return null;
     },

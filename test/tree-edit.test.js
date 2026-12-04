@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { app, find, text, draw, makeCx, settle } from "./fake-herdr.js";
 
 const { Files } = await import("../mods/herdr-ide/files.js");
-const { FilesMenu } = await import("../mods/herdr-ide/menu.js");
+const { Menu } = await import("../mods/herdr-ide/menu.js");
 
 let root, cx, files;
 
@@ -26,9 +26,9 @@ beforeEach(async () => {
 function rightClick(node) {
     node._on["on_mouse_down:right"]({}, cx);
     app.props = { ...app.overlays.at(-1).props, overlay: "o1" };
-    const menu = new FilesMenu();
+    const menu = new Menu();
     menu.init(null, cx);
-    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("fm-"));
+    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("menu-"));
     return { labels: items.map(text), pick: async label => { menu.choose(items.findIndex(c => text(c) === label), cx); await settle(cx); } };
 }
 
