@@ -2,8 +2,9 @@
 // later files arrive through shared(OPEN). Files on another machine open read-only, because writeTextFile writes only on this computer.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView } from "gpui-base";
-import { props, panes, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking } from "herdr";
-import { MOD, OPEN, PREVIEWS, movesSince } from "./open.js";
+import { props, panes, focused, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking, openOverlay } from "herdr";
+import { MOD, OPEN, PREVIEWS, CLOSE, movesSince } from "./open.js";
+import { menuHeight } from "./menu.js";
 import { basename, follow } from "./paths.js";
 import { entryName, toRemove, inUse, entriesFrom, CACHE_LIMIT_KB } from "./cache.js";
 
@@ -109,7 +110,10 @@ export class EditorPane {
         this.buffers = [];
         this.active = null;
         this.finder = null;
+        // The unsaved tabs a close is waiting on, until Save, Discard or Cancel answers.
+        this.asking = null;
         this.seen = shared(OPEN)?.seq ?? null;
+        this.closeSeen = shared(CLOSE)?.seq ?? null;
         this.movedSeen = movesSince(null).last;
         // Lets Cmd-W reach the pane while a preview, which takes no keyboard, is shown.
         this.handle = cx.focus_handle();
@@ -118,14 +122,21 @@ export class EditorPane {
         for (const f of saved?.files ?? []) this.open(f.file, f.on ?? null, cx, { select: false, entry: f.on ? null : shown[f.file] ?? null });
         this.select(this.buffers[saved?.active] ?? this.buffers[0] ?? null);
         if (p.file) this.open(p.file, p.on ?? null, cx, { line: p.line, find: p.find });
-        // `herdr-app do herdr-ide.open:<path>[:<line>]` opens a local file in the shown editor, for scripts and agents.
+        // `herdr-app do herdr-ide.open:<path>[:<line>]` opens a local file in the shown editor, for scripts and agents;
+        // `close` is Cmd-W, bound in the mod's keys.json section, since Herdr's global tab.close outranks on_key_down.
         if (!checking()) cx.spawn(async cx => {
             for (;;) {
                 const c = await nextCommand();
                 const m = /^open:(.+?)(?::(\d+))?$/.exec(c);
                 if (m && m[1].startsWith("/")) { this.open(m[1], null, cx, { line: m[2] ? Number(m[2]) : null }); cx.notify(); }
+                else if (c === "close" && this.hasKeyboard() && this.active) { this.close([this.active]); cx.notify(); }
             }
         });
+    }
+
+    hasKeyboard() {
+        const f = focused();
+        return f?.tab === this.tab && f.terminal === null && panes().some(p => p.pane === f.pane && p.mod === MOD);
     }
 
     storageKey() {
@@ -149,7 +160,7 @@ export class EditorPane {
         let b = this.buffers.find(x => x.file === file && x.on === on);
         if (!b) {
             const ext = extOf(file);
-            b = { file, on, ext, kind: kindOf(ext), pages: null, pageCount: 0, entry, previewSeq: 0, code: null, base: null, error: null, conflict: false, preview: ext === "svg" && !on, closing: false, goto: null };
+            b = { file, on, ext, kind: kindOf(ext), pages: null, pageCount: 0, entry, previewSeq: 0, code: null, base: null, error: null, conflict: false, preview: ext === "svg" && !on, goto: null };
             this.buffers.push(b);
             this.load(b, cx);
             if (!on && !checking() && b.kind === "text") this.watch(b, cx);
@@ -184,22 +195,39 @@ export class EditorPane {
         if (this.finder) this.find(0);
     }
 
-    close(b, cx) {
-        if (this.dirty(b) && !b.closing) {
-            b.closing = true;
-            b.error = "Unsaved changes. Close the tab again to discard them.";
-            this.select(b);
-            return cx.notify();
+    // Closes saved tabs at once; unsaved ones wait for Save, Discard or Cancel. Runs from render too, so it does not notify.
+    close(list) {
+        const unsaved = list.filter(b => this.dirty(b));
+        for (const b of list) if (!unsaved.includes(b)) this.remove(b);
+        if (unsaved.length) {
+            this.asking = [...new Set([...(this.asking ?? []), ...unsaved])];
+            if (!unsaved.includes(this.active)) this.select(unsaved[0]);
+            this.handle.focus();
         }
-        this.remove(b);
+        this.persist();
+    }
+
+    answer(choice, cx) {
+        const list = this.asking ?? [];
+        this.asking = null;
+        if (choice === "discard") for (const b of list) this.remove(b);
+        if (choice === "cancel") this.select(this.active);
+        if (choice === "save") cx.spawn(async cx => {
+            for (const b of list) if (await this.write(b) && !this.dirty(b) && this.buffers.includes(b)) this.remove(b);
+            this.persist();
+            cx.notify();
+        });
         this.persist();
         cx.notify();
     }
 
     remove(b) {
         const i = this.buffers.indexOf(b);
+        if (i === -1) return;
         this.buffers.splice(i, 1);
         b.code?.release();
+        const waiting = this.asking?.filter(x => x !== b) ?? [];
+        this.asking = waiting.length ? waiting : null;
         if (this.active === b) this.select(this.buffers[Math.min(i, this.buffers.length - 1)] ?? null);
     }
 
@@ -330,12 +358,15 @@ export class EditorPane {
 
     save(b, cx) {
         if (!b?.code || b.on || !this.dirty(b)) return;
+        cx.spawn(async cx => { await this.write(b); cx.notify(); });
+    }
+
+    // Answers whether the buffer's text reached the file.
+    async write(b) {
+        if (!b.code || b.on) return false;
         const text = b.code.value();
-        cx.spawn(async cx => {
-            try { await writeTextFile(b.file, text, b.base); b.base = text; b.conflict = false; b.closing = false; b.error = null; }
-            catch { b.conflict = true; b.error = "Changed on disk since it was opened. Reload discards your edits."; }
-            finally { cx.notify(); }
-        });
+        try { await writeTextFile(b.file, text, b.base); b.base = text; b.conflict = false; b.error = null; return true; }
+        catch { b.conflict = true; b.error = "Changed on disk since it was opened. Reload discards your edits."; return false; }
     }
 
     openFinder() {
@@ -377,8 +408,8 @@ export class EditorPane {
         const b = this.active, k = e.keystroke;
         // Shift-Enter may or may not also fire the input's submit; a later plain Enter must not be swallowed.
         if (this.finder && k !== "shift-enter") this.finder.skipSubmit = false;
+        if (this.asking && (k === "enter" || k === "escape")) return this.answer(k === "enter" ? "save" : "cancel", cx);
         if (k === "cmd-s") this.save(b, cx);
-        else if (k === "cmd-w") this.close(b, cx);
         else if (k === "cmd-f") this.openFinder();
         else if (k === "cmd-g" && this.finder) this.find(1);
         else if (k === "cmd-shift-g" && this.finder) this.find(-1);
@@ -402,14 +433,37 @@ export class EditorPane {
                 return h_flex().id(`editor-tab-${i}`).h_full().flex_none().pl(12).pr(6).gap(6).items_center().border_r(1).border_color(t.border).cursor_pointer()
                     .bg(on ? t.background : t.surface).text_color(on ? t.foreground : t.muted).hover(s => s.text_color(t.foreground))
                     .on_click((_e, cx) => { this.select(b); this.persist(); cx.notify(); })
-                    .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close(b, cx); })
+                    .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
+                    .on_mouse_down("right", (_e, cx) => {
+                        cx.stop_propagation();
+                        openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight(false, false, "tabs"), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
+                    })
                     .child(div().text_size(12).child(basename(b.file)))
                     .when(same, el => el.child(div().text_size(11).text_color(t.dim).child(basename(parent))))
                     .child(h_flex().id(`editor-close-${i}`).w(18).h(18).rounded(4).items_center().justify_center().text_size(11)
                         .text_color(this.dirty(b) ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-                        .on_click((_e, cx) => { cx.stop_propagation(); this.close(b, cx); })
+                        .on_click((_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
                         .child(this.dirty(b) ? "●" : "×"));
             }));
+    }
+
+    askBar(t) {
+        const names = this.asking.map(b => basename(b.file));
+        const question = names.length === 1 ? `Save changes to ${names[0]} before closing?` : `Save changes to ${names.length} files before closing? ${names.join(", ")}`;
+        return h_flex().id("ask").flex_none().px(12).py(6).gap(6).items_center().border_b(1).border_color(t.border).bg(t.surface)
+            .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(question))
+            .child(this.button(t, "ask-cancel", "Cancel", (_e, cx) => this.answer("cancel", cx)))
+            .child(this.button(t, "ask-discard", "Discard", (_e, cx) => this.answer("discard", cx)))
+            .child(this.button(t, "ask-save", "Save", (_e, cx) => this.answer("save", cx)));
+    }
+
+    // A choice from an editor tab's menu, for this pane's tab.
+    closeFrom({ file, on, action }) {
+        const b = this.buffers.find(x => x.file === file && x.on === (on ?? null));
+        if (action === "close") this.close(b ? [b] : []);
+        else if (action === "others") this.close(this.buffers.filter(x => x !== b));
+        else if (action === "all") this.close([...this.buffers]);
+        else if (action === "saved") this.close(this.buffers.filter(x => !this.dirty(x)));
     }
 
     finderBar(t) {
@@ -429,6 +483,11 @@ export class EditorPane {
             this.seen = request.seq;
             if (request.tab === this.tab) this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find });
         }
+        const closing = shared(CLOSE);
+        if (closing && closing.seq !== this.closeSeen) {
+            this.closeSeen = closing.seq;
+            if (closing.tab === this.tab) this.closeFrom(closing);
+        }
         const { moves, last } = movesSince(this.movedSeen);
         if (moves.length) {
             this.movedSeen = last;
@@ -442,6 +501,7 @@ export class EditorPane {
         return root
             .on_key_down((e, cx) => this.keys(e, cx))
             .child(this.tabs(t))
+            .when(Boolean(this.asking), el => el.child(this.askBar(t)))
             .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
                 .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(b.on ? `${b.on}:${where}` : where))
                 .when(Boolean(b.on), el => el.child(div().text_size(11).text_color(t.dim).child("read-only")))

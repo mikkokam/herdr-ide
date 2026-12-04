@@ -1,15 +1,23 @@
-// The right-click menu on a tree row (role "menu"), styled after Herdr's `menu`. Props { path, root, dir, blank, overlay };
-// `blank` is a click on the tree's empty space, which offers only New file and New folder in the root.
-// Groups run new, open, reveal, copy, change, as in Zed and VS Code. ↑/↓ move, Enter runs, Esc closes.
+// The right-click menus, styled after Herdr's `menu`. ↑/↓ move, Enter runs, Esc closes.
+// Role "menu", on a tree row: props { path, root, dir, blank, overlay }; `blank` is a click on the tree's empty space,
+// which offers only New file and New folder in the root. Groups run new, open, reveal, copy, change, as in Zed and VS Code.
+// Role "tabs", on an editor tab: props { tab, file, on, overlay }; the editor pane of `tab` runs the choice.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, props, setShared, closeOverlay, openOverlay, theme } from "herdr";
-import { MOD, EDIT, announceMove, openInEditor } from "./open.js";
+import { MOD, EDIT, CLOSE, announceMove, openInEditor } from "./open.js";
 import { basename, relativeTo } from "./paths.js";
 
 const ROW = 31, RULE = 9, PAD = 10;
 
-function groups({ path, root, dir, blank } = {}) {
+function tabGroups({ tab, file, on }) {
+    const close = action => () => setShared(CLOSE, { tab, file, on, action, seq: Date.now() });
+    return [[["Close", close("close")], ["Close others", close("others")], ["Close all", close("all")], ["Close saved", close("saved")]]];
+}
+
+function groups(p = {}) {
+    if (p.role === "tabs") return tabGroups(p);
+    const { path, root, dir, blank } = p;
     const relative = relativeTo(root, path);
     const edit = action => () => setShared(EDIT, { action, path: relative, root, dir, seq: Date.now() });
     const make = [["New file", edit("file")], ["New folder", edit("folder")]];
@@ -28,12 +36,12 @@ function groups({ path, root, dir, blank } = {}) {
     ];
 }
 
-export function menuHeight(dir, blank = false) {
-    const g = groups({ path: "", dir, blank });
+export function menuHeight(dir, blank = false, role = "menu") {
+    const g = groups({ role, path: "", dir, blank });
     return PAD + ROW * g.flat().length + RULE * (g.length - 1);
 }
 
-export class FilesMenu {
+export class Menu {
     init(_props, cx) {
         this.at = 0;
         this.handle = cx.focus_handle();
