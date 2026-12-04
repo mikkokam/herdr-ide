@@ -409,6 +409,18 @@ export class EditorPane {
         code.set_selected_range({ start: f.hits[f.at], end: f.hits[f.at] + query.length });
     }
 
+    // The host copies a mouse selection on release; the timer lets that copy land before it is undone. A non-text clipboard cannot be put back.
+    keepClipboard(b, cx) {
+        const before = this.clipAtPress;
+        this.clipAtPress = undefined;
+        if (before === undefined) return;
+        cx.timer.after(50, cx => {
+            const { start, end } = b.code?.selected_range() ?? { start: 0, end: 0 };
+            const now = cx.read_from_clipboard();
+            if (start !== end && now !== before && now === b.code.value().slice(start, end)) cx.write_to_clipboard(before);
+        });
+    }
+
     keys(e, cx) {
         const b = this.active, k = e.keystroke;
         // Shift-Enter may or may not also fire the input's submit; a later plain Enter must not be swallowed.
@@ -525,6 +537,9 @@ export class EditorPane {
             .child(b.kind !== "text" || (svg && b.preview) ? this.preview(t, b)
                 : !b.code ? div().p(12).text_color(t.dim).child(b.error ? "" : "Loading…")
                 : b.preview ? div().flex_1().min_h(0).px(20).py(16).child(TextView.markdown(`preview-${this.buffers.indexOf(b)}`, b.code.value()).scrollable(true).selectable(true).size_full())
-                : Editor.new(b.code).flex_1().min_h(0));
+                : div().id("editor-text").flex_1().min_h(0).flex().flex_col()
+                    .on_mouse_down("left", (_e, cx) => { this.clipAtPress = cx.read_from_clipboard(); })
+                    .on_window_mouse_up("left", (_e, cx) => this.keepClipboard(b, cx))
+                    .child(Editor.new(b.code).flex_1().min_h(0)));
     }
 }

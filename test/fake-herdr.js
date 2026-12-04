@@ -26,7 +26,7 @@ function el(kind) {
 export const app = {
     shared: {}, overlays: [], runs: [], props: null,
     spaces: [], panes: [], focused: null,
-    tasks: [], errors: [], rendering: false, commands: [], keyboard: null,
+    tasks: [], errors: [], rendering: false, commands: [], keyboard: null, clipboard: undefined,
 };
 
 // Delivers a key command to the first copy waiting in nextCommand(), as a mod:<name> binding in keys.json does.
@@ -56,7 +56,8 @@ export function text(node) {
 
 export function makeCx() {
     const cx = {
-        notify: () => outsideRender("notify"), stop_propagation() {}, write_to_clipboard() {},
+        notify: () => outsideRender("notify"), stop_propagation() {},
+        read_from_clipboard: () => app.clipboard, write_to_clipboard: text => { app.clipboard = text; },
         focus_handle: () => { const h = { focus: () => { app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
         spawn: fn => { Promise.resolve(fn(cx)).catch(e => app.errors.push(e)); },
         timer: { after: (_ms, fn) => app.tasks.push(fn), every() {} },
