@@ -2,7 +2,7 @@
 // later files arrive through shared(OPEN). Files on another machine open read-only, because writeTextFile writes only on this computer.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView } from "gpui-base";
-import { props, panes, focused, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking, openOverlay } from "herdr";
+import { props, panes, focused, run, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking, openOverlay } from "herdr";
 import { MOD, OPEN, PREVIEWS, CLOSE, movesSince } from "./open.js";
 import { menuHeight } from "./menu.js";
 import { basename, follow } from "./paths.js";
@@ -130,6 +130,7 @@ export class EditorPane {
                 const m = /^open:(.+?)(?::(\d+))?$/.exec(c);
                 if (m && m[1].startsWith("/")) { this.open(m[1], null, cx, { line: m[2] ? Number(m[2]) : null }); cx.notify(); }
                 else if (c === "close" && this.hasKeyboard() && this.active) { this.close([this.active]); cx.notify(); }
+                else if (c === "close") run("tab.close", {});
             }
         });
     }
@@ -207,16 +208,18 @@ export class EditorPane {
         this.persist();
     }
 
+    // Save keeps open a tab whose save failed or that changed again meanwhile; every answer gives the editor back the keyboard.
     answer(choice, cx) {
         const list = this.asking ?? [];
         this.asking = null;
         if (choice === "discard") for (const b of list) this.remove(b);
-        if (choice === "cancel") this.select(this.active);
         if (choice === "save") cx.spawn(async cx => {
-            for (const b of list) if (await this.write(b) && !this.dirty(b) && this.buffers.includes(b)) this.remove(b);
+            for (const b of list) if (this.buffers.includes(b) && await this.write(b) && !this.dirty(b) && this.buffers.includes(b)) this.remove(b);
+            this.select(this.active);
             this.persist();
             cx.notify();
         });
+        this.select(this.active);
         this.persist();
         cx.notify();
     }
@@ -314,12 +317,13 @@ export class EditorPane {
     }
 
     // Local tabs under a renamed path take the new path and load again from it, unless they hold unsaved edits;
-    // under a trashed one they close, unsaved edits and all. Runs from render, so it must not notify.
+    // under a trashed one they close, asking first for unsaved ones. Runs from render, so it must not notify.
     retarget({ from, to }, cx) {
+        const trashed = [];
         for (const b of [...this.buffers]) {
             if (b.on) continue;
             const file = follow(b.file, from, to);
-            if (file === null) { this.remove(b); continue; }
+            if (file === null) { trashed.push(b); continue; }
             if (file === b.file) continue;
             const watched = b.kind === "text" ? dirOf(b.file) : null;
             b.file = file;
@@ -332,7 +336,7 @@ export class EditorPane {
             }
             if (b.kind === "text" && watched !== dirOf(file) && !checking()) this.watch(b, cx);
         }
-        this.persist();
+        this.close(trashed);
     }
 
     dirty(b) {
@@ -357,7 +361,7 @@ export class EditorPane {
     }
 
     save(b, cx) {
-        if (!b?.code || b.on || !this.dirty(b)) return;
+        if (!this.dirty(b)) return;
         cx.spawn(async cx => { await this.write(b); cx.notify(); });
     }
 
@@ -408,8 +412,9 @@ export class EditorPane {
         const b = this.active, k = e.keystroke;
         // Shift-Enter may or may not also fire the input's submit; a later plain Enter must not be swallowed.
         if (this.finder && k !== "shift-enter") this.finder.skipSubmit = false;
-        if (this.asking && (k === "enter" || k === "escape")) return this.answer(k === "enter" ? "save" : "cancel", cx);
-        if (k === "cmd-s") this.save(b, cx);
+        // Only while the bar has the keyboard, so Enter in the text or the find field stays theirs.
+        if (this.asking && this.handle.is_focused() && (k === "enter" || k === "escape")) this.answer(k === "enter" ? "save" : "cancel", cx);
+        else if (k === "cmd-s") this.save(b, cx);
         else if (k === "cmd-f") this.openFinder();
         else if (k === "cmd-g" && this.finder) this.find(1);
         else if (k === "cmd-shift-g" && this.finder) this.find(-1);
@@ -436,7 +441,7 @@ export class EditorPane {
                     .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
                     .on_mouse_down("right", (_e, cx) => {
                         cx.stop_propagation();
-                        openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight(false, false, "tabs"), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
+                        openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight({ role: "tabs" }), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
                     })
                     .child(div().text_size(12).child(basename(b.file)))
                     .when(same, el => el.child(div().text_size(11).text_color(t.dim).child(basename(parent))))
@@ -457,10 +462,11 @@ export class EditorPane {
             .child(this.button(t, "ask-save", "Save", (_e, cx) => this.answer("save", cx)));
     }
 
-    // A choice from an editor tab's menu, for this pane's tab.
-    closeFrom({ file, on, action }) {
+    // A choice from an editor tab's menu, for this pane's tab; nothing when that tab has closed meanwhile.
+    runTabMenu({ file, on, action }) {
         const b = this.buffers.find(x => x.file === file && x.on === (on ?? null));
-        if (action === "close") this.close(b ? [b] : []);
+        if (!b) return;
+        if (action === "close") this.close([b]);
         else if (action === "others") this.close(this.buffers.filter(x => x !== b));
         else if (action === "all") this.close([...this.buffers]);
         else if (action === "saved") this.close(this.buffers.filter(x => !this.dirty(x)));
@@ -483,10 +489,10 @@ export class EditorPane {
             this.seen = request.seq;
             if (request.tab === this.tab) this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find });
         }
-        const closing = shared(CLOSE);
-        if (closing && closing.seq !== this.closeSeen) {
-            this.closeSeen = closing.seq;
-            if (closing.tab === this.tab) this.closeFrom(closing);
+        const choice = shared(CLOSE);
+        if (choice && choice.seq !== this.closeSeen) {
+            this.closeSeen = choice.seq;
+            if (choice.tab === this.tab) this.runTabMenu(choice);
         }
         const { moves, last } = movesSince(this.movedSeen);
         if (moves.length) {

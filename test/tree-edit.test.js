@@ -28,7 +28,7 @@ function rightClick(node) {
     app.props = { ...app.overlays.at(-1).props, overlay: "o1" };
     const menu = new Menu();
     menu.init(null, cx);
-    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("fm-"));
+    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("menu-"));
     return { labels: items.map(text), pick: async label => { menu.choose(items.findIndex(c => text(c) === label), cx); await settle(cx); } };
 }
 

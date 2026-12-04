@@ -36,8 +36,9 @@ function groups(p = {}) {
     ];
 }
 
-export function menuHeight(dir, blank = false, role = "menu") {
-    const g = groups({ role, path: "", dir, blank });
+// The popup's height for the menu these props open.
+export function menuHeight(p) {
+    const g = groups({ path: "", ...p });
     return PAD + ROW * g.flat().length + RULE * (g.length - 1);
 }
 
@@ -57,7 +58,7 @@ export class Menu {
     render() {
         const t = theme(), g = groups(props() ?? undefined), count = g.flat().length;
         let i = 0;
-        return v_flex().id("files-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+        return v_flex().id("menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
             .on_key_down((e, cx) => {
                 if (e.key === "down") this.at = (this.at + 1) % count;
                 else if (e.key === "up") this.at = (this.at + count - 1) % count;
@@ -70,7 +71,7 @@ export class Menu {
                 ...(n ? [div().h(1).my(4).mx(4).flex_none().bg(t.border)] : []),
                 ...items.map(([label]) => {
                     const at = i++;
-                    return h_flex().id(`fm-${at}`).h(ROW).flex_none().px(8).rounded(7).items_center().text_color(t.foreground)
+                    return h_flex().id(`menu-${at}`).h(ROW).flex_none().px(8).rounded(7).items_center().text_color(t.foreground)
                         .when(at === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
                         .on_click((_e, cx) => this.choose(at, cx)).child(div().flex_1().child(label));
                 }),

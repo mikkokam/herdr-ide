@@ -26,7 +26,7 @@ function el(kind) {
 export const app = {
     shared: {}, overlays: [], runs: [], props: null,
     spaces: [], panes: [], focused: null,
-    tasks: [], errors: [], rendering: false, commands: [],
+    tasks: [], errors: [], rendering: false, commands: [], keyboard: null,
 };
 
 // Delivers a key command to the first copy waiting in nextCommand(), as a mod:<name> binding in keys.json does.
@@ -57,7 +57,7 @@ export function text(node) {
 export function makeCx() {
     const cx = {
         notify: () => outsideRender("notify"), stop_propagation() {}, write_to_clipboard() {},
-        focus_handle: () => ({ focus() {} }),
+        focus_handle: () => { const h = { focus: () => { app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
         spawn: fn => { Promise.resolve(fn(cx)).catch(e => app.errors.push(e)); },
         timer: { after: (_ms, fn) => app.tasks.push(fn), every() {} },
     };
@@ -80,7 +80,7 @@ function input(opts = {}) {
     const state = {
         _value: opts.value ?? "", focused: false,
         value: () => state._value, set_value: v => { state._value = v; },
-        set_selected_range: () => outsideRender("set_selected_range"), focus: () => { state.focused = true; },
+        set_selected_range: () => outsideRender("set_selected_range"), focus: () => { state.focused = true; app.keyboard = state; },
         on: (event, fn) => { on[event] = fn; }, fire: (event, cx) => on[event]?.({}, cx),
     };
     return state;
@@ -89,7 +89,7 @@ function input(opts = {}) {
 function editorState(opts = {}) {
     const state = {
         _value: opts.value ?? "", focused: false, _range: { start: 0, end: 0 },
-        value: () => state._value, set_value: v => { state._value = v; }, focus: () => { state.focused = true; },
+        value: () => state._value, set_value: v => { state._value = v; }, focus: () => { state.focused = true; app.keyboard = state; },
         selected_range: () => state._range, set_selected_range: r => { state._range = r; }, release() {},
     };
     return state;

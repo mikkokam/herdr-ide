@@ -1,10 +1,11 @@
 import { test, expect, beforeEach } from "bun:test";
-import { mkdtempSync, writeFileSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, realpathSync, rmSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { app, find, text, draw, makeCx, settle, command } from "./fake-herdr.js";
 
 const { EditorPane } = await import("../mods/herdr-ide/editor.js");
 const { Menu } = await import("../mods/herdr-ide/menu.js");
+const { announceMove } = await import("../mods/herdr-ide/open.js");
 
 let root, cx, editor;
 
@@ -38,7 +39,7 @@ function rightClick(i) {
     app.props = { ...app.overlays.at(-1).props, overlay: "o1" };
     const menu = new Menu();
     menu.init(null, cx);
-    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("fm-"));
+    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("menu-"));
     return { labels: items.map(text), pick: async label => { menu.choose(items.findIndex(c => text(c) === label), cx); await settle(cx); draw(editor, cx); } };
 }
 
@@ -49,11 +50,20 @@ test("Cmd-W, delivered as the close command, closes the active editor tab while 
     expect(app.errors).toEqual([]);
 });
 
-test("the close command does nothing while another pane has the keyboard", async () => {
+test("the close command closes the Herdr tab, as Cmd-W does elsewhere, while another pane has the keyboard", async () => {
     app.focused = { ...app.focused, pane: "p1", terminal: "t9" };
     command("close");
     await settle(cx);
     expect(open()).toEqual(["a.txt", "b.txt", "sub/c.txt"]);
+    expect(app.runs).toContainEqual(["tab.close", {}]);
+});
+
+test("the close command in an editor pane with no tabs closes the Herdr tab", async () => {
+    for (const n of [0, 1, 2]) { command("close"); await settle(cx); }
+    expect(app.runs).toEqual([]);
+    command("close");
+    await settle(cx);
+    expect(app.runs).toContainEqual(["tab.close", {}]);
 });
 
 test("a right-click on an editor tab offers Close, Close others, Close all and Close saved", () => {
@@ -68,6 +78,13 @@ test("Close closes the right-clicked tab, not the active one", async () => {
 test("Close others keeps only the right-clicked tab", async () => {
     await rightClick(1).pick("Close others");
     expect(open()).toEqual(["b.txt"]);
+});
+
+test("Close others does nothing when the right-clicked tab closed while the menu was open", async () => {
+    const menu = rightClick(1);
+    await click("editor-close-1");
+    await menu.pick("Close others");
+    expect(open()).toEqual(["a.txt", "sub/c.txt"]);
 });
 
 test("Close saved closes the tabs without unsaved changes and asks nothing", async () => {
@@ -133,6 +150,30 @@ test("a save that fails keeps the tab open with its edits and says why", async (
     expect(open()).toEqual(["a.txt", "b.txt", "sub/c.txt"]);
     expect(buffer("sub/c.txt").code.value()).toBe("edited");
     expect(buffer("sub/c.txt").error).toBeTruthy();
+});
+
+test("moving an unsaved open file to the Trash asks instead of dropping its edits; Save writes it back", async () => {
+    edit("sub/c.txt", "edited");
+    rmSync(`${root}/sub/c.txt`);
+    announceMove(`${root}/sub/c.txt`, null);
+    draw(editor, cx);
+    expect(open()).toEqual(["a.txt", "b.txt", "sub/c.txt"]);
+    await click("ask-save");
+    expect(existsSync(`${root}/sub/c.txt`) && onDisk("sub/c.txt")).toBe("edited");
+    expect(open()).toEqual(["a.txt", "b.txt"]);
+});
+
+test("Enter in the find bar or the text does not answer the bar", async () => {
+    edit("sub/c.txt", "edited");
+    await click("editor-close-2");
+    const root = draw(editor, cx);
+    root._on.on_key_down({ keystroke: "cmd-f", key: "f" }, cx);
+    root._on.on_key_down({ keystroke: "enter", key: "enter" }, cx);
+    buffer("sub/c.txt").code.focus();
+    root._on.on_key_down({ keystroke: "enter", key: "enter" }, cx);
+    await settle(cx);
+    expect(onDisk("sub/c.txt")).toBe("sub/c.txt");
+    expect(find(draw(editor, cx), "ask")).not.toBeNull();
 });
 
 test("Escape answers Cancel and Enter answers Save", async () => {
