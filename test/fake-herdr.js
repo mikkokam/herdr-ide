@@ -26,7 +26,7 @@ function el(kind) {
 export const app = {
     shared: {}, overlays: [], runs: [], props: null,
     spaces: [], panes: [], focused: null,
-    tasks: [], errors: [], rendering: false, commands: [], keyboard: null,
+    tasks: [], errors: [], rendering: false, commands: [], keyboard: null, scrolled: [],
 };
 
 // Delivers a key command to the first copy waiting in nextCommand(), as a mod:<name> binding in keys.json does.
@@ -100,6 +100,7 @@ mock.module("gpui-base", () => ({
     v_flex: () => el("v"), h_flex: () => el("h"),
     InputState: { new: input }, Input: { new: state => Object.assign(el("input"), { state }) },
     Editor: { new: () => el("editor") }, EditorState: { new: editorState }, TextView: {},
+    ScrollHandle: { new: () => ({ scroll_to_item: i => { app.scrolled.push(i); }, release() {} }) },
 }));
 mock.module("herdr", () => ({
     spaces: () => app.spaces, panes: () => app.panes, focused: () => app.focused,
