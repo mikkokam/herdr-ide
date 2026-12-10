@@ -198,7 +198,7 @@ export class EditorPane {
         if (this.finder) this.find(0);
     }
 
-    // Closes saved tabs at once; unsaved ones wait for Save, Discard or Cancel. Runs from render too, so it does not notify.
+    // Closes saved tabs at once; unsaved ones wait for Save, Discard or Cancel. The caller notifies.
     close(list) {
         const unsaved = list.filter(b => this.dirty(b));
         for (const b of list) if (!unsaved.includes(b)) this.remove(b);
@@ -319,7 +319,7 @@ export class EditorPane {
     }
 
     // Local tabs under a renamed path take the new path and load again from it, unless they hold unsaved edits;
-    // under a trashed one they close, asking first for unsaved ones. Runs from render, so it must not notify.
+    // under a trashed one they close, asking first for unsaved ones. The caller notifies.
     retarget({ from, to }, cx) {
         const trashed = [];
         for (const b of [...this.buffers]) {
@@ -523,22 +523,33 @@ export class EditorPane {
             .child(this.button(t, "find-close", "×", (_e, cx) => { this.closeFinder(); cx.notify(); }));
     }
 
-    render(cx) {
+    // Requests from the tree, a tab menu or a rename arrive in render, which refuses focus and selection changes; a task acts on them.
+    requests(cx) {
+        const todo = [];
         const request = shared(OPEN);
         if (request && request.seq !== this.seen) {
             this.seen = request.seq;
-            if (request.tab === this.tab) this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find });
+            if (request.tab === this.tab) todo.push(cx => this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find }));
         }
         const choice = shared(CLOSE);
         if (choice && choice.seq !== this.closeSeen) {
             this.closeSeen = choice.seq;
-            if (choice.tab === this.tab) this.runTabMenu(choice);
+            if (choice.tab === this.tab) todo.push(() => this.runTabMenu(choice));
         }
         const { moves, last } = movesSince(this.movedSeen);
         if (moves.length) {
             this.movedSeen = last;
-            for (const m of moves) this.retarget(m, cx);
+            todo.push(cx => { for (const m of moves) this.retarget(m, cx); });
         }
+        if (todo.length) cx.spawn(async cx => {
+            await null;
+            for (const run of todo) run(cx);
+            cx.notify();
+        });
+    }
+
+    render(cx) {
+        this.requests(cx);
         const t = theme(), b = this.active;
         const root = v_flex().id("editor").track_focus(this.handle).size_full().min_w(0).min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
         if (!b) return root.child(div().p(16).text_color(t.dim).child("Click a file in the Files panel to open it here."));

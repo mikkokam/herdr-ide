@@ -40,7 +40,7 @@ function rightClick(i) {
     const menu = new Menu();
     menu.init(null, cx);
     const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("menu-"));
-    return { labels: items.map(text), pick: async label => { menu.choose(items.findIndex(c => text(c) === label), cx); await settle(cx); draw(editor, cx); } };
+    return { labels: items.map(text), pick: async label => { menu.choose(items.findIndex(c => text(c) === label), cx); await settle(cx); draw(editor, cx); await settle(cx); } };
 }
 
 test("Cmd-W, delivered as the close command, closes the active editor tab while the editor pane has the keyboard", async () => {
@@ -157,6 +157,7 @@ test("moving an unsaved open file to the Trash asks instead of dropping its edit
     rmSync(`${root}/sub/c.txt`);
     announceMove(`${root}/sub/c.txt`, null);
     draw(editor, cx);
+    await settle(cx);
     expect(open()).toEqual(["a.txt", "b.txt", "sub/c.txt"]);
     await click("ask-save");
     expect(existsSync(`${root}/sub/c.txt`) && onDisk("sub/c.txt")).toBe("edited");

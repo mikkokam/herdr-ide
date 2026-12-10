@@ -1,6 +1,6 @@
 // Stand-ins for the modules Herdr provides, so the real views run under bun against a real temp folder.
 // Elements record their id, children and handlers; nothing is drawn. The calls Herdr refuses during render
-// (notify, InputState.new, set_selected_range) throw here too, and a task runs its first synchronous part at
+// (notify, InputState.new, set_selected_range, FocusHandle.focus) throw here too, and a task runs its first synchronous part at
 // once, inside the call that spawned it, as Herdr's does.
 import { mock } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -57,7 +57,7 @@ export function text(node) {
 export function makeCx() {
     const cx = {
         notify: () => outsideRender("notify"), stop_propagation() {}, write_to_clipboard() {},
-        focus_handle: () => { const h = { focus: () => { app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
+        focus_handle: () => { const h = { focus: () => { outsideRender("FocusHandle.focus"); app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
         spawn: fn => { Promise.resolve(fn(cx)).catch(e => app.errors.push(e)); },
         timer: { after: (_ms, fn) => app.tasks.push(fn), every() {} },
     };
@@ -90,7 +90,7 @@ function editorState(opts = {}) {
     const state = {
         _value: opts.value ?? "", focused: false, _range: { start: 0, end: 0 },
         value: () => state._value, set_value: v => { state._value = v; }, focus: () => { state.focused = true; app.keyboard = state; },
-        selected_range: () => state._range, set_selected_range: r => { state._range = r; }, release() {},
+        selected_range: () => state._range, set_selected_range: r => { outsideRender("set_selected_range"); state._range = r; }, release() {},
     };
     return state;
 }

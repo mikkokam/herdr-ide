@@ -34,10 +34,9 @@ function measure(width, tab) {
 
 const wheel = dy => find(draw(editor, cx), "editor-tabs")._on.on_scroll_wheel({ delta: { x: 0, y: dy }, delta_lines: { x: 0, y: Math.sign(dy) }, touch_phase: "moved" }, cx);
 
-test("opening a file scrolls its new tab into view", () => {
+test("opening a file scrolls its new tab into view", async () => {
     draw(editor, cx);
-    openInEditor(`${root}/g.txt`);
-    draw(editor, cx);
+    await clickInTree("g.txt");
     expect(active()).toBe("g.txt");
     expect(lastScroll()).toBe(6);
 });
@@ -86,4 +85,38 @@ test("a strip that fits its tabs does not scroll on the wheel", () => {
     const before = app.scrolled.length;
     wheel(-10);
     expect(app.scrolled.length).toBe(before);
+});
+
+// A click in the tree, as files.js makes it: the request reaches the editor through its next render.
+async function clickInTree(name, line = null, find = null) {
+    openInEditor(`${root}/${name}`, null, line, find);
+    draw(editor, cx);
+    await settle(cx);
+    draw(editor, cx);
+}
+
+for (const name of ["c.txt", "pic.png", "doc.pdf"]) {
+    test(`a click in the tree on ${name}, already open in a tab, selects that tab`, async () => {
+        writeFileSync(`${root}/pic.png`, "png");
+        writeFileSync(`${root}/doc.pdf`, "pdf");
+        for (const f of ["pic.png", "doc.pdf"]) editor.open(`${root}/${f}`, null, cx);
+        await settle(cx);
+        find(draw(editor, cx), "editor-tab-0")._on.on_click({}, cx);
+        const count = editor.buffers.length;
+        await clickInTree(name);
+        expect(active()).toBe(name);
+        expect(editor.buffers.length).toBe(count);
+        expect(app.errors).toEqual([]);
+    });
+}
+
+test("a click on a search match in a file already open selects the match in its tab", async () => {
+    writeFileSync(`${root}/c.txt`, "one\ntwo needle\n");
+    editor.close([editor.buffers[2]]);
+    editor.open(`${root}/c.txt`, null, cx, { select: false });
+    await settle(cx);
+    await clickInTree("c.txt", 2, "needle");
+    expect(active()).toBe("c.txt");
+    expect(editor.active.code.selected_range()).toEqual({ start: 8, end: 14 });
+    expect(app.errors).toEqual([]);
 });
