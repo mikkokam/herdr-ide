@@ -100,7 +100,9 @@ mock.module("gpui-base", () => ({
     v_flex: () => el("v"), h_flex: () => el("h"),
     InputState: { new: input }, Input: { new: state => Object.assign(el("input"), { state }) },
     Editor: { new: () => el("editor") }, EditorState: { new: editorState }, TextView: {},
-    ScrollHandle: { new: () => ({ scroll_to_item: i => { app.scrolled.push(i); }, release() {} }) },
+    // `at` is where the window last left the strip, set by a test as a layout or a swipe would.
+    ScrollHandle: { new: () => (app.strip = { at: 0, view: 0, offset: () => ({ x: app.strip.at, y: 0 }), viewport_size: () => ({ width: app.strip.view, height: 34 }),
+        scroll_to_item: i => { app.scrolled.push(i); }, release() {} }) },
 }));
 mock.module("herdr", () => ({
     spaces: () => app.spaces, panes: () => app.panes, focused: () => app.focused,
@@ -109,7 +111,7 @@ mock.module("herdr", () => ({
     openOverlay: spec => { app.overlays.push(spec); return `o${app.overlays.length}`; }, closeOverlay: () => null,
     run: (name, args) => { app.runs.push([name, args]); }, props: () => app.props,
     nextCommand: () => new Promise(resolve => app.commands.push(resolve)), checking: () => false,
-    readTextFile: async path => readFileSync(path, "utf8"), home: () => "/nowhere", appHome: () => "/nowhere", settings: () => ({}),
+    readTextFile: async path => readFileSync(path, "utf8"), home: () => "/nowhere", appHome: () => "/nowhere", settings: () => ({ zoom: 1 }),
     watchFolder: () => new Promise(() => {}),
     exec: async (cmd, args = [], opts = {}) => {
         const r = Bun.spawnSync([cmd, ...args], { cwd: opts.cwd });

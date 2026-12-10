@@ -25,9 +25,10 @@ beforeEach(async () => {
 const active = () => editor.active.file.slice(root.length + 1);
 const lastScroll = () => app.scrolled.at(-1);
 
-// Lays the strip out as the window would: a viewport `width` wide and every tab `tab` wide.
-function measure(width, tab) {
+// Lays the strip out as the window would: a viewport `width` wide, every tab `tab` wide, scrolled to `at`.
+function measure(width, tab, at = 0) {
     const tree = draw(editor, cx);
+    Object.assign(app.strip, { view: width, at });
     find(tree, "editor-tab-strip")._on.on_size_change({ width, height: 34 }, cx);
     NAMES.forEach((_n, i) => find(tree, `editor-tab-${i}`)._on.on_size_change({ width: tab, height: 34 }, cx));
 }
@@ -41,8 +42,7 @@ test("opening a file scrolls its new tab into view", async () => {
     expect(lastScroll()).toBe(6);
 });
 
-test("clicking a tab scrolls it into view", async () => {
-    draw(editor, cx);
+test("clicking a tab scrolls it into view", () => {
     find(draw(editor, cx), "editor-tab-2")._on.on_click({}, cx);
     draw(editor, cx);
     expect(lastScroll()).toBe(2);
@@ -55,28 +55,40 @@ test("closing the active tab scrolls the tab that takes its place into view", as
     await settle(cx);
     draw(editor, cx);
     expect(active()).toBe("c.txt");
-    expect(app.scrolled.slice(-1)).toEqual([1]);
+    expect(lastScroll()).toBe(1);
 });
 
-test("a vertical wheel over an overflowing strip scrolls it one tab at a time without changing the active tab", () => {
+test("a click in the tree on the active file scrolls its tab back into view after the strip was scrolled away", async () => {
+    find(draw(editor, cx), "editor-tab-0")._on.on_click({}, cx);
+    measure(300, 100, 300);
+    app.scrolled = [];
+    await clickInTree("a.txt");
+    expect(app.scrolled).toContain(0);
+});
+
+test("a vertical wheel steps the strip forward one tab past the right edge without changing the active tab", () => {
     find(draw(editor, cx), "editor-tab-0")._on.on_click({}, cx);
     measure(300, 100);
     wheel(-10);
     expect(lastScroll()).toBe(3);
+    app.strip.at = 100;
     wheel(-10);
     expect(lastScroll()).toBe(4);
-    wheel(-10);
-    expect(lastScroll()).toBe(5);
-    wheel(10);
-    expect(lastScroll()).toBe(2);
     expect(active()).toBe("a.txt");
 });
 
-test("the wheel stops at either end of the strip", () => {
-    find(draw(editor, cx), "editor-tab-0")._on.on_click({}, cx);
-    measure(300, 100);
+test("after a swipe to the end, the wheel steps back from where the strip is", () => {
+    measure(300, 100, 300);
+    wheel(10);
+    expect(lastScroll()).toBe(2);
+});
+
+test("the wheel does nothing at either end of the strip", () => {
+    measure(300, 100, 0);
     const before = app.scrolled.length;
     wheel(10);
+    app.strip.at = 300;
+    wheel(-10);
     expect(app.scrolled.length).toBe(before);
 });
 
@@ -88,8 +100,8 @@ test("a strip that fits its tabs does not scroll on the wheel", () => {
 });
 
 // A click in the tree, as files.js makes it: the request reaches the editor through its next render.
-async function clickInTree(name, line = null, find = null) {
-    openInEditor(`${root}/${name}`, null, line, find);
+async function clickInTree(name, line = null, query = null) {
+    openInEditor(`${root}/${name}`, null, line, query);
     draw(editor, cx);
     await settle(cx);
     draw(editor, cx);

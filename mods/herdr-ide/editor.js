@@ -117,8 +117,8 @@ export class EditorPane {
         this.movedSeen = movesSince(null).last;
         // Lets Cmd-W reach the pane while a preview, which takes no keyboard, is shown.
         this.handle = cx.focus_handle();
-        // The tab strip's position, estimated from measured widths, since GPUI does not report it.
-        this.strip = { scroll: ScrollHandle.new(), width: 0, offset: 0, shown: null, wheel: 0 };
+        // `widths` are the tabs' measured widths in script px, by buffer; `shown` the active tab last revealed.
+        this.strip = { scroll: ScrollHandle.new(), widths: new Map(), width: 0, shown: null, wheel: 0 };
         const saved = this.saved();
         const shown = shared(PREVIEWS)?.[this.tab] ?? {};
         for (const f of saved?.files ?? []) this.open(f.file, f.on ?? null, cx, { select: false, entry: f.on ? null : shown[f.file] ?? null });
@@ -193,6 +193,7 @@ export class EditorPane {
 
     select(b) {
         this.active = b;
+        this.strip.shown = null;
         if (b && !b.preview && b.code) b.code.focus();
         else if (b) this.handle.focus();
         if (this.finder) this.find(0);
@@ -433,63 +434,60 @@ export class EditorPane {
             .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
     }
 
-    // Scrolls the strip by the least that shows tab `i` whole, as scroll_to_item does, and keeps the estimate in step.
-    reveal(i) {
-        const s = this.strip, left = this.buffers.slice(0, i).reduce((sum, b) => sum + (b.tabWidth ?? 0), 0);
-        const right = left + (this.buffers[i]?.tabWidth ?? 0);
-        if (s.width) s.offset = left < s.offset ? left : Math.max(s.offset, right - s.width);
-        s.scroll.scroll_to_item(i);
-    }
-
-    // A vertical wheel the strip did not take: one tab per notch, or per 40 px of a smooth scroll; up or left goes back.
-    wheel(e) {
-        const s = this.strip;
-        if (Math.abs(e.delta.x) > Math.abs(e.delta.y) || !s.width) return;
-        s.wheel += e.delta_lines?.y ? Math.sign(e.delta_lines.y) * 40 : e.delta.y;
-        if (Math.abs(s.wheel) < 40) return;
-        const back = s.wheel > 0;
-        s.wheel = 0;
-        const edges = [];
+    // A vertical wheel the strip did not take: one tab per notch, or per 40 px of a smooth scroll; up goes back.
+    wheel(e, cx) {
+        const strip = this.strip, off = strip.scroll.offset().x, view = strip.scroll.viewport_size().width;
+        if (Math.abs(e.delta.x) > Math.abs(e.delta.y) || view <= 0) return;
+        strip.wheel += e.delta_lines?.y ? Math.sign(e.delta_lines.y) * 40 : e.delta.y;
+        if (Math.abs(strip.wheel) < 40) return;
+        const back = strip.wheel > 0, edges = [];
+        strip.wheel = 0;
         let x = 0;
-        for (const b of this.buffers) { edges.push([x, x + (b.tabWidth ?? 0)]); x += b.tabWidth ?? 0; }
-        const i = back ? edges.findLastIndex(([l]) => l < s.offset) : edges.findIndex(([, r]) => r > s.offset + s.width + 0.5);
-        if (i !== -1) this.reveal(i);
+        for (const b of this.buffers) { const w = strip.widths.get(b) ?? 0; edges.push([x, x + w]); x += w; }
+        const i = back ? edges.findLastIndex(([l]) => l < off - 1) : edges.findIndex(([, r]) => r > off + view + 1);
+        if (i === -1) return;
+        strip.scroll.scroll_to_item(i);
+        cx.notify();
     }
 
     tabs(t) {
-        const s = this.strip, at = this.buffers.indexOf(this.active);
-        if (at !== -1 && (this.active !== s.shown?.b || at !== s.shown.at)) { s.shown = { b: this.active, at }; this.reveal(at); }
+        const strip = this.strip, at = this.buffers.indexOf(this.active);
+        // scroll_to_item only queues a request, which runs after layout, so it is allowed here.
+        if (at !== -1 && (this.active !== strip.shown?.b || at !== strip.shown.at)) { strip.shown = { b: this.active, at }; strip.scroll.scroll_to_item(at); }
+        const reveal = cx => { if (at !== -1) { strip.scroll.scroll_to_item(at); cx.notify(); } };
+        const tabs = this.buffers.map((b, i) => {
+            const on = b === this.active, same = this.buffers.some(x => x !== b && basename(x.file) === basename(b.file));
+            const parent = b.file.slice(0, b.file.lastIndexOf("/"));
+            return h_flex().id(`editor-tab-${i}`).h_full().flex_none().pl(12).pr(6).gap(6).items_center().border_r(1).border_color(t.border).cursor_pointer()
+                .bg(on ? t.background : t.surface).text_color(on ? t.foreground : t.muted).hover(s => s.text_color(t.foreground))
+                .on_size_change((size, cx) => {
+                    const w = size.width / settings().zoom;
+                    if (w === strip.widths.get(b)) return;
+                    strip.widths.set(b, w);
+                    if (on) reveal(cx);
+                })
+                .on_click((_e, cx) => { this.select(b); this.persist(); cx.notify(); })
+                .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
+                .on_mouse_down("right", (_e, cx) => {
+                    cx.stop_propagation();
+                    openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight({ role: "tabs" }), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
+                })
+                .child(div().text_size(12).child(basename(b.file)))
+                .when(same, el => el.child(div().text_size(11).text_color(t.dim).child(basename(parent))))
+                .child(h_flex().id(`editor-close-${i}`).w(18).h(18).rounded(4).items_center().justify_center().text_size(11)
+                    .text_color(this.dirty(b) ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+                    .on_click((_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
+                    .child(this.dirty(b) ? "●" : "×"));
+        });
         return h_flex().id("editor-tabs").h(34).flex_none().min_w(0).bg(t.surface).border_b(1).border_color(t.border)
-            .on_scroll_wheel(e => this.wheel(e))
-            .child(h_flex().id("editor-tab-strip").flex_1().min_w(0).h_full().items_end().overflow_x_scrollbar().track_scroll(s.scroll)
-            .on_size_change((size, cx) => {
-                if (size.width === s.width) return;
-                s.width = size.width;
-                if (at !== -1) { this.reveal(at); cx.notify(); }
-            })
-            .children(this.buffers.map((b, i) => {
-                const on = b === this.active, same = this.buffers.some(x => x !== b && basename(x.file) === basename(b.file));
-                const parent = b.file.slice(0, b.file.lastIndexOf("/"));
-                return h_flex().id(`editor-tab-${i}`).h_full().flex_none()
-                    .on_size_change((size, cx) => {
-                        if (size.width === b.tabWidth) return;
-                        b.tabWidth = size.width;
-                        if (b === this.active) { this.reveal(i); cx.notify(); }
-                    }).pl(12).pr(6).gap(6).items_center().border_r(1).border_color(t.border).cursor_pointer()
-                    .bg(on ? t.background : t.surface).text_color(on ? t.foreground : t.muted).hover(s => s.text_color(t.foreground))
-                    .on_click((_e, cx) => { this.select(b); this.persist(); cx.notify(); })
-                    .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
-                    .on_mouse_down("right", (_e, cx) => {
-                        cx.stop_propagation();
-                        openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight({ role: "tabs" }), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
-                    })
-                    .child(div().text_size(12).child(basename(b.file)))
-                    .when(same, el => el.child(div().text_size(11).text_color(t.dim).child(basename(parent))))
-                    .child(h_flex().id(`editor-close-${i}`).w(18).h(18).rounded(4).items_center().justify_center().text_size(11)
-                        .text_color(this.dirty(b) ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-                        .on_click((_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
-                        .child(this.dirty(b) ? "●" : "×"));
-            })));
+            .on_scroll_wheel((e, cx) => this.wheel(e, cx))
+            .child(h_flex().id("editor-tab-strip").flex_1().min_w(0).h_full().items_end().overflow_x_scrollbar().track_scroll(strip.scroll)
+                .on_size_change((size, cx) => {
+                    if (size.width === strip.width) return;
+                    strip.width = size.width;
+                    reveal(cx);
+                })
+                .children(tabs));
     }
 
     askBar(t) {
@@ -543,7 +541,7 @@ export class EditorPane {
         }
         if (todo.length) cx.spawn(async cx => {
             await null;
-            for (const run of todo) run(cx);
+            for (const act of todo) act(cx);
             cx.notify();
         });
     }
