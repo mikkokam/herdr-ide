@@ -1,6 +1,6 @@
 // Stand-ins for the modules Herdr provides, so the real views run under bun against a real temp folder.
 // Elements record their id, children and handlers; nothing is drawn. The calls Herdr refuses during render
-// (notify, InputState.new, set_selected_range) throw here too, and a task runs its first synchronous part at
+// (notify, InputState.new, set_selected_range, FocusHandle.focus) throw here too, and a task runs its first synchronous part at
 // once, inside the call that spawned it, as Herdr's does.
 import { mock } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,7 +26,7 @@ function el(kind) {
 export const app = {
     shared: {}, overlays: [], runs: [], props: null,
     spaces: [], panes: [], focused: null,
-    tasks: [], errors: [], rendering: false, commands: [], keyboard: null,
+    tasks: [], errors: [], rendering: false, commands: [], keyboard: null, scrolled: [],
 };
 
 // Delivers a key command to the first copy waiting in nextCommand(), as a mod:<name> binding in keys.json does.
@@ -57,7 +57,7 @@ export function text(node) {
 export function makeCx() {
     const cx = {
         notify: () => outsideRender("notify"), stop_propagation() {}, write_to_clipboard() {},
-        focus_handle: () => { const h = { focus: () => { app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
+        focus_handle: () => { const h = { focus: () => { outsideRender("FocusHandle.focus"); app.keyboard = h; }, is_focused: () => app.keyboard === h }; return h; },
         spawn: fn => { Promise.resolve(fn(cx)).catch(e => app.errors.push(e)); },
         timer: { after: (_ms, fn) => app.tasks.push(fn), every() {} },
     };
@@ -90,7 +90,7 @@ function editorState(opts = {}) {
     const state = {
         _value: opts.value ?? "", focused: false, _range: { start: 0, end: 0 },
         value: () => state._value, set_value: v => { state._value = v; }, focus: () => { state.focused = true; app.keyboard = state; },
-        selected_range: () => state._range, set_selected_range: r => { state._range = r; }, release() {},
+        selected_range: () => state._range, set_selected_range: r => { outsideRender("set_selected_range"); state._range = r; }, release() {},
     };
     return state;
 }
@@ -100,6 +100,9 @@ mock.module("gpui-base", () => ({
     v_flex: () => el("v"), h_flex: () => el("h"),
     InputState: { new: input }, Input: { new: state => Object.assign(el("input"), { state }) },
     Editor: { new: () => el("editor") }, EditorState: { new: editorState }, TextView: {},
+    // `at` is where the window last left the strip, set by a test as a layout or a swipe would.
+    ScrollHandle: { new: () => (app.strip = { at: 0, view: 0, offset: () => ({ x: app.strip.at, y: 0 }), viewport_size: () => ({ width: app.strip.view, height: 34 }),
+        scroll_to_item: i => { app.scrolled.push(i); }, release() {} }) },
 }));
 mock.module("herdr", () => ({
     spaces: () => app.spaces, panes: () => app.panes, focused: () => app.focused,
@@ -108,7 +111,7 @@ mock.module("herdr", () => ({
     openOverlay: spec => { app.overlays.push(spec); return `o${app.overlays.length}`; }, closeOverlay: () => null,
     run: (name, args) => { app.runs.push([name, args]); }, props: () => app.props,
     nextCommand: () => new Promise(resolve => app.commands.push(resolve)), checking: () => false,
-    readTextFile: async path => readFileSync(path, "utf8"), home: () => "/nowhere", appHome: () => "/nowhere", settings: () => ({}),
+    readTextFile: async path => readFileSync(path, "utf8"), home: () => "/nowhere", appHome: () => "/nowhere", settings: () => ({ zoom: 1 }),
     watchFolder: () => new Promise(() => {}),
     exec: async (cmd, args = [], opts = {}) => {
         const r = Bun.spawnSync([cmd, ...args], { cwd: opts.cwd });

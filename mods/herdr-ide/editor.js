@@ -1,7 +1,7 @@
 // Role "editor": a tabbed editor for one Herdr tab. Created with props {tab, file, on, line, find};
 // later files arrive through shared(OPEN). Files on another machine open read-only, because writeTextFile writes only on this computer.
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { props, panes, focused, run, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking, openOverlay } from "herdr";
 import { MOD, OPEN, PREVIEWS, CLOSE, movesSince } from "./open.js";
 import { menuHeight } from "./menu.js";
@@ -117,6 +117,8 @@ export class EditorPane {
         this.movedSeen = movesSince(null).last;
         // Lets Cmd-W reach the pane while a preview, which takes no keyboard, is shown.
         this.handle = cx.focus_handle();
+        // `widths` are the tabs' measured widths in script px, by buffer; `shown` the active tab last revealed.
+        this.strip = { scroll: ScrollHandle.new(), widths: new Map(), width: 0, shown: null, wheel: 0 };
         const saved = this.saved();
         const shown = shared(PREVIEWS)?.[this.tab] ?? {};
         for (const f of saved?.files ?? []) this.open(f.file, f.on ?? null, cx, { select: false, entry: f.on ? null : shown[f.file] ?? null });
@@ -191,12 +193,13 @@ export class EditorPane {
 
     select(b) {
         this.active = b;
+        this.strip.shown = null;
         if (b && !b.preview && b.code) b.code.focus();
         else if (b) this.handle.focus();
         if (this.finder) this.find(0);
     }
 
-    // Closes saved tabs at once; unsaved ones wait for Save, Discard or Cancel. Runs from render too, so it does not notify.
+    // Closes saved tabs at once; unsaved ones wait for Save, Discard or Cancel. The caller notifies.
     close(list) {
         const unsaved = list.filter(b => this.dirty(b));
         for (const b of list) if (!unsaved.includes(b)) this.remove(b);
@@ -317,7 +320,7 @@ export class EditorPane {
     }
 
     // Local tabs under a renamed path take the new path and load again from it, unless they hold unsaved edits;
-    // under a trashed one they close, asking first for unsaved ones. Runs from render, so it must not notify.
+    // under a trashed one they close, asking first for unsaved ones. The caller notifies.
     retarget({ from, to }, cx) {
         const trashed = [];
         for (const b of [...this.buffers]) {
@@ -431,26 +434,60 @@ export class EditorPane {
             .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
     }
 
+    // A vertical wheel the strip did not take: one tab per notch, or per 40 px of a smooth scroll; up goes back.
+    wheel(e, cx) {
+        const strip = this.strip, off = strip.scroll.offset().x, view = strip.scroll.viewport_size().width;
+        if (Math.abs(e.delta.x) > Math.abs(e.delta.y) || view <= 0) return;
+        strip.wheel += e.delta_lines?.y ? Math.sign(e.delta_lines.y) * 40 : e.delta.y;
+        if (Math.abs(strip.wheel) < 40) return;
+        const back = strip.wheel > 0, edges = [];
+        strip.wheel = 0;
+        let x = 0;
+        for (const b of this.buffers) { const w = strip.widths.get(b) ?? 0; edges.push([x, x + w]); x += w; }
+        const i = back ? edges.findLastIndex(([l]) => l < off - 1) : edges.findIndex(([, r]) => r > off + view + 1);
+        if (i === -1) return;
+        strip.scroll.scroll_to_item(i);
+        cx.notify();
+    }
+
     tabs(t) {
-        return h_flex().id("editor-tabs").h(34).flex_none().items_end().overflow_x_scrollbar().bg(t.surface).border_b(1).border_color(t.border)
-            .children(this.buffers.map((b, i) => {
-                const on = b === this.active, same = this.buffers.some(x => x !== b && basename(x.file) === basename(b.file));
-                const parent = b.file.slice(0, b.file.lastIndexOf("/"));
-                return h_flex().id(`editor-tab-${i}`).h_full().flex_none().pl(12).pr(6).gap(6).items_center().border_r(1).border_color(t.border).cursor_pointer()
-                    .bg(on ? t.background : t.surface).text_color(on ? t.foreground : t.muted).hover(s => s.text_color(t.foreground))
-                    .on_click((_e, cx) => { this.select(b); this.persist(); cx.notify(); })
-                    .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
-                    .on_mouse_down("right", (_e, cx) => {
-                        cx.stop_propagation();
-                        openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight({ role: "tabs" }), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
-                    })
-                    .child(div().text_size(12).child(basename(b.file)))
-                    .when(same, el => el.child(div().text_size(11).text_color(t.dim).child(basename(parent))))
-                    .child(h_flex().id(`editor-close-${i}`).w(18).h(18).rounded(4).items_center().justify_center().text_size(11)
-                        .text_color(this.dirty(b) ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-                        .on_click((_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
-                        .child(this.dirty(b) ? "●" : "×"));
-            }));
+        const strip = this.strip, at = this.buffers.indexOf(this.active);
+        // scroll_to_item only queues a request, which runs after layout, so it is allowed here.
+        if (at !== -1 && (this.active !== strip.shown?.b || at !== strip.shown.at)) { strip.shown = { b: this.active, at }; strip.scroll.scroll_to_item(at); }
+        const reveal = cx => { if (at !== -1) { strip.scroll.scroll_to_item(at); cx.notify(); } };
+        const tabs = this.buffers.map((b, i) => {
+            const on = b === this.active, same = this.buffers.some(x => x !== b && basename(x.file) === basename(b.file));
+            const parent = b.file.slice(0, b.file.lastIndexOf("/"));
+            return h_flex().id(`editor-tab-${i}`).h_full().flex_none().pl(12).pr(6).gap(6).items_center().border_r(1).border_color(t.border).cursor_pointer()
+                .bg(on ? t.background : t.surface).text_color(on ? t.foreground : t.muted).hover(s => s.text_color(t.foreground))
+                .on_size_change((size, cx) => {
+                    const w = size.width / settings().zoom;
+                    if (w === strip.widths.get(b)) return;
+                    strip.widths.set(b, w);
+                    if (on) reveal(cx);
+                })
+                .on_click((_e, cx) => { this.select(b); this.persist(); cx.notify(); })
+                .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
+                .on_mouse_down("right", (_e, cx) => {
+                    cx.stop_propagation();
+                    openOverlay({ mod: MOD, kind: "popup", width: 180, height: menuHeight({ role: "tabs" }), props: { role: "tabs", tab: this.tab, file: b.file, on: b.on } });
+                })
+                .child(div().text_size(12).child(basename(b.file)))
+                .when(same, el => el.child(div().text_size(11).text_color(t.dim).child(basename(parent))))
+                .child(h_flex().id(`editor-close-${i}`).w(18).h(18).rounded(4).items_center().justify_center().text_size(11)
+                    .text_color(this.dirty(b) ? t.foreground : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+                    .on_click((_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
+                    .child(this.dirty(b) ? "●" : "×"));
+        });
+        return h_flex().id("editor-tabs").h(34).flex_none().min_w(0).bg(t.surface).border_b(1).border_color(t.border)
+            .on_scroll_wheel((e, cx) => this.wheel(e, cx))
+            .child(h_flex().id("editor-tab-strip").flex_1().min_w(0).h_full().items_end().overflow_x_scroll().track_scroll(strip.scroll)
+                .on_size_change((size, cx) => {
+                    if (size.width === strip.width) return;
+                    strip.width = size.width;
+                    reveal(cx);
+                })
+                .children(tabs));
     }
 
     askBar(t) {
@@ -484,24 +521,35 @@ export class EditorPane {
             .child(this.button(t, "find-close", "×", (_e, cx) => { this.closeFinder(); cx.notify(); }));
     }
 
-    render(cx) {
+    // Requests from the tree, a tab menu or a rename arrive in render, which refuses focus and selection changes; a task acts on them.
+    requests(cx) {
+        const todo = [];
         const request = shared(OPEN);
         if (request && request.seq !== this.seen) {
             this.seen = request.seq;
-            if (request.tab === this.tab) this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find });
+            if (request.tab === this.tab) todo.push(cx => this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find }));
         }
         const choice = shared(CLOSE);
         if (choice && choice.seq !== this.closeSeen) {
             this.closeSeen = choice.seq;
-            if (choice.tab === this.tab) this.runTabMenu(choice);
+            if (choice.tab === this.tab) todo.push(() => this.runTabMenu(choice));
         }
         const { moves, last } = movesSince(this.movedSeen);
         if (moves.length) {
             this.movedSeen = last;
-            for (const m of moves) this.retarget(m, cx);
+            todo.push(cx => { for (const m of moves) this.retarget(m, cx); });
         }
+        if (todo.length) cx.spawn(async cx => {
+            await null;
+            for (const act of todo) act(cx);
+            cx.notify();
+        });
+    }
+
+    render(cx) {
+        this.requests(cx);
         const t = theme(), b = this.active;
-        const root = v_flex().id("editor").track_focus(this.handle).size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
+        const root = v_flex().id("editor").track_focus(this.handle).size_full().min_w(0).min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
         if (!b) return root.child(div().p(16).text_color(t.dim).child("Click a file in the Files panel to open it here."));
         const where = b.file.replace(home(), "~");
         const md = MARKDOWN.has(b.ext), svg = b.ext === "svg";
