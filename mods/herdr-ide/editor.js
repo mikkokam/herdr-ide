@@ -481,7 +481,7 @@ export class EditorPane {
         });
         return h_flex().id("editor-tabs").h(34).flex_none().min_w(0).bg(t.surface).border_b(1).border_color(t.border)
             .on_scroll_wheel((e, cx) => this.wheel(e, cx))
-            .child(h_flex().id("editor-tab-strip").flex_1().min_w(0).h_full().items_end().overflow_x_scrollbar().track_scroll(strip.scroll)
+            .child(h_flex().id("editor-tab-strip").flex_1().min_w(0).h_full().items_end().overflow_x_scroll().track_scroll(strip.scroll)
                 .on_size_change((size, cx) => {
                     if (size.width === strip.width) return;
                     strip.width = size.width;
