@@ -1,10 +1,11 @@
 import { test, expect, beforeEach } from "bun:test";
 import { mkdtempSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { app, find, draw, makeCx, settle } from "./fake-herdr.js";
+import { app, find, text, draw, makeCx, settle } from "./fake-herdr.js";
 
 const { EditorPane } = await import("../mods/herdr-ide/editor.js");
 const { openInEditor } = await import("../mods/herdr-ide/open.js");
+const { Menu } = await import("../mods/herdr-ide/menu.js");
 
 const NAMES = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"];
 let root, cx, editor;
@@ -131,4 +132,38 @@ test("a click on a search match in a file already open selects the match in its 
     expect(active()).toBe("c.txt");
     expect(editor.active.code.selected_range()).toEqual({ start: 8, end: 14 });
     expect(app.errors).toEqual([]);
+});
+
+const chip = side => find(draw(editor, cx), `editor-more-${side}`);
+
+test("tabs scrolled out of view on either side show as a count at that end of the strip", async () => {
+    measure(300, 100, 100);
+    wheel(0);
+    await settle(cx);
+    expect(text(chip("left"))).toBe("‹ 1");
+    expect(text(chip("right"))).toBe("2 ›");
+    app.strip.at = 0;
+    wheel(0);
+    await settle(cx);
+    expect(chip("left")).toBeNull();
+    expect(text(chip("right"))).toBe("3 ›");
+});
+
+test("a click on the count lists the hidden tabs, nearest first, and choosing one selects it", async () => {
+    find(draw(editor, cx), "editor-tab-0")._on.on_click({}, cx);
+    measure(300, 100, 0);
+    wheel(0);
+    await settle(cx);
+    chip("right")._on.on_click({}, cx);
+    app.props = { ...app.overlays.at(-1).props, overlay: "o1" };
+    const menu = new Menu();
+    menu.init(null, cx);
+    const items = draw(menu, cx)._children.filter(c => c._id?.startsWith("menu-"));
+    expect(items.map(text)).toEqual(["d.txt", "e.txt", "f.txt"]);
+    menu.choose(1, cx);
+    draw(editor, cx);
+    await settle(cx);
+    draw(editor, cx);
+    expect(active()).toBe("e.txt");
+    expect(lastScroll()).toBe(4);
 });

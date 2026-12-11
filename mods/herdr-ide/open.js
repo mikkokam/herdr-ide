@@ -8,8 +8,9 @@ export const OPEN = `${MOD}.open`;
 export const PREVIEWS = `${MOD}.previews`;
 // The menu asks the tree for an inline name, { action: "file" | "folder" | "rename", path, root, dir, seq }.
 export const EDIT = `${MOD}.edit`;
-// An editor tab's menu asks that tab's editor pane to close tabs, { tab, file, on, action: "close" | "others" | "all" | "saved", seq }.
-export const CLOSE = `${MOD}.close`;
+// An editor tab's menu, or the list of tabs scrolled out of view, asks that tab's editor pane to act on its tabs,
+// { tab, file, on, action: "select" | "close" | "others" | "all" | "saved", seq }.
+export const TABS = `${MOD}.tabs`;
 // The last paths renamed or trashed, [{ from, to (null when trashed), seq }], so the tree and editor panes follow them;
 // a list, so a pane that renders late still sees every move.
 export const MOVED = `${MOD}.moved`;

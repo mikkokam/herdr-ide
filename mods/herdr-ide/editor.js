@@ -1,9 +1,9 @@
 // Role "editor": a tabbed editor for one Herdr tab. Created with props {tab, file, on, line, find};
 // later files arrive through shared(OPEN). Files on another machine open read-only, because writeTextFile writes only on this computer.
-import { div, image } from "gpui-kit";
+import { div, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { props, panes, focused, run, shared, setShared, nextCommand, readTextFile, writeTextFile, watchFolder, exec, theme, settings, home, appHome, window, checking, openOverlay } from "herdr";
-import { MOD, OPEN, PREVIEWS, CLOSE, movesSince } from "./open.js";
+import { MOD, OPEN, PREVIEWS, TABS, movesSince } from "./open.js";
 import { menuHeight } from "./menu.js";
 import { basename, follow } from "./paths.js";
 import { entryName, toRemove, inUse, entriesFrom, CACHE_LIMIT_KB } from "./cache.js";
@@ -113,12 +113,13 @@ export class EditorPane {
         // The unsaved tabs a close is waiting on, until Save, Discard or Cancel answers.
         this.asking = null;
         this.seen = shared(OPEN)?.seq ?? null;
-        this.closeSeen = shared(CLOSE)?.seq ?? null;
+        this.tabsSeen = shared(TABS)?.seq ?? null;
         this.movedSeen = movesSince(null).last;
         // Lets Cmd-W reach the pane while a preview, which takes no keyboard, is shown.
         this.handle = cx.focus_handle();
-        // `widths` are the tabs' measured widths in script px, by buffer; `shown` the active tab last revealed.
-        this.strip = { scroll: ScrollHandle.new(), widths: new Map(), width: 0, shown: null, wheel: 0 };
+        // `widths` are the tabs' measured widths in script px, by buffer; `shown` the active tab last revealed;
+        // `hidden` the tabs at least partly scrolled out of view on each side, nearest first.
+        this.strip = { scroll: ScrollHandle.new(), widths: new Map(), width: 0, shown: null, wheel: 0, hidden: { left: [], right: [] }, measuring: false };
         const saved = this.saved();
         const shown = shared(PREVIEWS)?.[this.tab] ?? {};
         for (const f of saved?.files ?? []) this.open(f.file, f.on ?? null, cx, { select: false, entry: f.on ? null : shown[f.file] ?? null });
@@ -434,6 +435,26 @@ export class EditorPane {
             .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
     }
 
+    // The scroll position settles only after layout, so the hidden tabs are read a moment after anything moves.
+    measure(cx) {
+        const strip = this.strip;
+        if (strip.measuring) return;
+        strip.measuring = true;
+        cx.timer.after(30, cx => {
+            strip.measuring = false;
+            const off = strip.scroll.offset().x, view = strip.scroll.viewport_size().width, hidden = { left: [], right: [] };
+            let x = 0;
+            for (const b of view > 0 ? this.buffers : []) {
+                const w = strip.widths.get(b) ?? 0;
+                if (x < off - 1) hidden.left.unshift(b);
+                else if (x + w > off + view + 1) hidden.right.push(b);
+                x += w;
+            }
+            const key = h => `${h.left.map(b => this.buffers.indexOf(b))}|${h.right.map(b => this.buffers.indexOf(b))}`;
+            if (key(hidden) !== key(strip.hidden)) { strip.hidden = hidden; cx.notify(); }
+        });
+    }
+
     // A vertical wheel the strip did not take: one tab per notch, or per 40 px of a smooth scroll; up goes back.
     wheel(e, cx) {
         const strip = this.strip, off = strip.scroll.offset().x, view = strip.scroll.viewport_size().width;
@@ -450,11 +471,24 @@ export class EditorPane {
         cx.notify();
     }
 
-    tabs(t) {
+    tabs(t, cx) {
         const strip = this.strip, at = this.buffers.indexOf(this.active);
         // scroll_to_item only queues a request, which runs after layout, so it is allowed here.
         if (at !== -1 && (this.active !== strip.shown?.b || at !== strip.shown.at)) { strip.shown = { b: this.active, at }; strip.scroll.scroll_to_item(at); }
-        const reveal = cx => { if (at !== -1) { strip.scroll.scroll_to_item(at); cx.notify(); } };
+        const reveal = cx => { if (at !== -1) { strip.scroll.scroll_to_item(at); cx.notify(); } this.measure(cx); };
+        const shape = `${this.buffers.length}|${at}`;
+        if (shape !== strip.shape) { strip.shape = shape; this.measure(cx); }
+        const hidden = side => strip.hidden[side].filter(b => this.buffers.includes(b));
+        // A count of the tabs off that side; a click lists them.
+        const more = (side, list) => h_flex().id(`editor-more-${side}`).h(22).mx(4).mb(6).px(7).flex_none().self_end().items_center().rounded(11)
+            .text_size(11.5).bg(t.raised).text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_click(() => openOverlay({ mod: MOD, kind: "popup", width: 220,
+                height: menuHeight({ role: "hidden", files: list }), props: { role: "hidden", tab: this.tab, files: list.map(b => ({ file: b.file, on: b.on })) } }))
+            .child(side === "left" ? `‹ ${list.length}` : `${list.length} ›`);
+        const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+        const fade = side => div().absolute().top(0).h_full().w(36).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
+            .child(globalThis.window.paint_path(rect, Background.linear_gradient(side === "left" ? 270 : 90, `${t.surface}00`, t.surface)).absolute().top(0).left(0).size_full());
+        const left = hidden("left"), right = hidden("right");
         const tabs = this.buffers.map((b, i) => {
             const on = b === this.active, same = this.buffers.some(x => x !== b && basename(x.file) === basename(b.file));
             const parent = b.file.slice(0, b.file.lastIndexOf("/"));
@@ -465,6 +499,7 @@ export class EditorPane {
                     if (w === strip.widths.get(b)) return;
                     strip.widths.set(b, w);
                     if (on) reveal(cx);
+                    else this.measure(cx);
                 })
                 .on_click((_e, cx) => { this.select(b); this.persist(); cx.notify(); })
                 .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.close([b]); cx.notify(); })
@@ -480,14 +515,19 @@ export class EditorPane {
                     .child(this.dirty(b) ? "●" : "×"));
         });
         return h_flex().id("editor-tabs").h(34).flex_none().min_w(0).bg(t.surface).border_b(1).border_color(t.border)
-            .on_scroll_wheel((e, cx) => this.wheel(e, cx))
-            .child(h_flex().id("editor-tab-strip").flex_1().min_w(0).h_full().items_end().overflow_x_scroll().track_scroll(strip.scroll)
-                .on_size_change((size, cx) => {
-                    if (size.width === strip.width) return;
-                    strip.width = size.width;
-                    reveal(cx);
-                })
-                .children(tabs));
+            .on_scroll_wheel((e, cx) => { this.wheel(e, cx); this.measure(cx); })
+            .when(left.length > 0, el => el.child(more("left", left)))
+            .child(div().relative().flex_1().min_w(0).h_full()
+                .child(h_flex().id("editor-tab-strip").size_full().items_end().overflow_x_scroll().track_scroll(strip.scroll)
+                    .on_size_change((size, cx) => {
+                        if (size.width === strip.width) return;
+                        strip.width = size.width;
+                        reveal(cx);
+                    })
+                    .children(tabs))
+                .when(left.length > 0, el => el.child(fade("left")))
+                .when(right.length > 0, el => el.child(fade("right"))))
+            .when(right.length > 0, el => el.child(more("right", right)));
     }
 
     askBar(t) {
@@ -504,7 +544,8 @@ export class EditorPane {
     runTabMenu({ file, on, action }) {
         const b = this.buffers.find(x => x.file === file && x.on === (on ?? null));
         if (!b) return;
-        if (action === "close") this.close([b]);
+        if (action === "select") { this.select(b); this.persist(); }
+        else if (action === "close") this.close([b]);
         else if (action === "others") this.close(this.buffers.filter(x => x !== b));
         else if (action === "all") this.close([...this.buffers]);
         else if (action === "saved") this.close(this.buffers.filter(x => !this.dirty(x)));
@@ -529,9 +570,9 @@ export class EditorPane {
             this.seen = request.seq;
             if (request.tab === this.tab) todo.push(cx => this.open(request.file, request.on ?? null, cx, { line: request.line, find: request.find }));
         }
-        const choice = shared(CLOSE);
-        if (choice && choice.seq !== this.closeSeen) {
-            this.closeSeen = choice.seq;
+        const choice = shared(TABS);
+        if (choice && choice.seq !== this.tabsSeen) {
+            this.tabsSeen = choice.seq;
             if (choice.tab === this.tab) todo.push(() => this.runTabMenu(choice));
         }
         const { moves, last } = movesSince(this.movedSeen);
@@ -555,7 +596,7 @@ export class EditorPane {
         const md = MARKDOWN.has(b.ext), svg = b.ext === "svg";
         return root
             .on_key_down((e, cx) => this.keys(e, cx))
-            .child(this.tabs(t))
+            .child(this.tabs(t, cx))
             .when(Boolean(this.asking), el => el.child(this.askBar(t)))
             .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
                 .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(b.on ? `${b.on}:${where}` : where))

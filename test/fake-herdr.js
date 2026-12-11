@@ -95,7 +95,10 @@ function editorState(opts = {}) {
     return state;
 }
 
-mock.module("gpui-kit", () => ({ div: () => el("div"), svg: () => el("svg"), image: () => el("image"), View: class {} }));
+const chain = () => new Proxy({}, { get: (_t, k) => k === "build" ? () => ({}) : () => chain() });
+globalThis.window = { paint_path: () => el("path") };
+mock.module("gpui-kit", () => ({ div: () => el("div"), svg: () => el("svg"), image: () => el("image"), View: class {},
+    PathBuilder: { fill: chain }, Background: { linear_gradient: () => ({}) } }));
 mock.module("gpui-base", () => ({
     v_flex: () => el("v"), h_flex: () => el("h"),
     InputState: { new: input }, Input: { new: state => Object.assign(el("input"), { state }) },

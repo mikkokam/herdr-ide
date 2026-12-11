@@ -2,21 +2,23 @@
 // Role "menu", on a tree row: props { path, root, dir, blank, overlay }; `blank` is a click on the tree's empty space,
 // which offers only New file and New folder in the root. Groups run new, open, reveal, copy, change, as in Zed and VS Code.
 // Role "tabs", on an editor tab: props { tab, file, on, overlay }; the editor pane of `tab` runs the choice.
+// Role "hidden", from a count at either end of the tab strip: props { tab, files: [{ file, on }], overlay }; a choice selects that tab.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, props, setShared, closeOverlay, openOverlay, theme } from "herdr";
-import { MOD, EDIT, CLOSE, announceMove, openInEditor } from "./open.js";
+import { MOD, EDIT, TABS, announceMove, openInEditor } from "./open.js";
 import { basename, relativeTo } from "./paths.js";
 
 const ROW = 31, RULE = 9, PAD = 10;
 
 function tabGroups({ tab, file, on }) {
-    const close = action => () => setShared(CLOSE, { tab, file, on, action, seq: Date.now() });
+    const close = action => () => setShared(TABS, { tab, file, on, action, seq: Date.now() });
     return [[["Close", close("close")], ["Close others", close("others")], ["Close all", close("all")], ["Close saved", close("saved")]]];
 }
 
 function groups(p = {}) {
     if (p.role === "tabs") return tabGroups(p);
+    if (p.role === "hidden") return [(p.files ?? []).map(({ file, on }) => [basename(file), () => setShared(TABS, { tab: p.tab, file, on, action: "select", seq: Date.now() })])];
     const { path, root, dir, blank } = p;
     const relative = relativeTo(root, path);
     const edit = action => () => setShared(EDIT, { action, path: relative, root, dir, seq: Date.now() });
@@ -36,10 +38,10 @@ function groups(p = {}) {
     ];
 }
 
-// The popup's height for the menu these props open.
+// The popup's height for the menu these props open; a long list scrolls.
 export function menuHeight(p) {
     const g = groups({ path: "", ...p });
-    return PAD + ROW * g.flat().length + RULE * (g.length - 1);
+    return Math.min(PAD + ROW * 10, PAD + ROW * g.flat().length + RULE * (g.length - 1));
 }
 
 export class Menu {
@@ -58,7 +60,7 @@ export class Menu {
     render() {
         const t = theme(), g = groups(props() ?? undefined), count = g.flat().length;
         let i = 0;
-        return v_flex().id("menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+        return v_flex().id("menu").track_focus(this.handle).w_full().h_full().min_h(0).overflow_y_scroll().p(5).bg(t.popover).text_size(12.8)
             .on_key_down((e, cx) => {
                 if (e.key === "down") this.at = (this.at + 1) % count;
                 else if (e.key === "up") this.at = (this.at + count - 1) % count;
